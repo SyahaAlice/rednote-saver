@@ -162,6 +162,11 @@ final class SaveService: ObservableObject {
     private var previewContinuation: CheckedContinuation<PreviewChoice?, Never>?
     /// 这次要下载的直链（解析完就有；预览页里改了勾选或清晰度后会更新）
     @Published private(set) var links: [String] = []
+    /// 这一次存进相册的照片（系统给的标识）：快速保存之后可以把这一批补放进指定的相册
+    @Published private(set) var savedAssetIDs: [String] = []
+    /// 补放时选相册页要用的：这一次的平台和作者
+    private var placePlatform = ""
+    private var placeAuthor: Author?
     /// 上一次保存用的文字和方式：失败或取消后贴回输入框、「重试」用
     @Published private(set) var lastInput = ""
     private(set) var lastMode = SaveMode.organize
@@ -354,6 +359,7 @@ final class SaveService: ObservableObject {
         details = []
         links = []
         savedAlbum = nil
+        savedAssetIDs = []
         latest = ""
         useFallbackForAll = false
         lastInput = text
@@ -564,6 +570,8 @@ final class SaveService: ObservableObject {
             try checkCancelled()
         }
 
+        placePlatform = note.platform
+        placeAuthor = note.author
         let result = try await saveItems(note)
         // 有失败项时不记：下次再存不会被当成「已经保存过」
         if result.complete { History.record(note.historyKey) }
@@ -571,6 +579,49 @@ final class SaveService: ObservableObject {
     }
 
     // MARK: - 相册归类
+
+    private func remember(_ assetID: String?) {
+        if let assetID { savedAssetIDs.append(assetID) }
+    }
+
+    /// 能不能补放：快速保存完成了，而且有存进相册的东西
+    var canPlace: Bool { !isRunning && phase == .finished && lastMode == .quick && !savedAssetIDs.isEmpty }
+
+    /// 快速保存之后补放：打开选相册页（和「解析」用的是同一页），把刚存的这一批放进选的相册。
+    /// 不重新下载，也不动它们已经在的相册。这不在保存流程里（isRunning 是 false），所以 cancel() 管不到它，
+    /// 由选相册页自己的「返回」收掉
+    func placeLastSaved() async {
+        guard canPlace, albumRequest == nil else { return }
+        guard await PhotoSaver.hasFullAccess() else {
+            say("没有「完整照片访问」权限，读不到已有相册，放不了（可在系统设置里改）")
+            return
+        }
+        let author = placeAuthor ?? Author(name: "", primaryID: "", ids: [])
+        let request = AlbumRequest(platform: placePlatform, author: author,
+                                   suggestedName: Albums.ruleName(platform: placePlatform, author: author),
+                                   matches: Albums.matches(platform: placePlatform, author: author))
+        let decision = await withCheckedContinuation { (c: CheckedContinuation<AlbumDecision, Never>) in
+            albumContinuation = c
+            albumRequest = request
+        }
+        do {
+            let album: PHAssetCollection
+            switch decision {
+            case .existing(let chosen): album = chosen
+            case .create(let name): album = try await Albums.create(name)
+            case .none, .back: return
+            }
+            var assets: [PHAsset] = []
+            PHAsset.fetchAssets(withLocalIdentifiers: savedAssetIDs, options: nil).enumerateObjects { a, _, _ in
+                assets.append(a)
+            }
+            try await Albums.add(assets, to: album)
+            savedAlbum = album
+            say("补放进相册：\(album.localizedTitle ?? "")（\(assets.count) 项）")
+        } catch {
+            say("放进相册没有成功：\(error.localizedDescription)")
+        }
+    }
 
     /// 快速保存：恰好有一个完全匹配的相册（名字里有完整的这个账号 ID，带不带前缀都算）就直接放进去，
     /// 没有或者不止一个就不放相册。不问、不新建、不改名、不弹权限申请
@@ -658,7 +709,7 @@ final class SaveService: ObservableObject {
                 case .image:
                     say("第 \(n) 项：\(item.localFile == nil ? "下载图片…" : "保存图片…")", detail: true)
                     if let file = try await fileFor(item, dir: dir, name: n, what: "原图") {
-                        try await PhotoSaver.saveImage(file, target: target)
+                        try await remember(PhotoSaver.saveImage(file, target: target))
                         images += 1
                     } else {
                         skipped += 1
@@ -747,6 +798,7 @@ final class SaveService: ObservableObject {
             let photo = try LivePhotoMaker.makeImage(from: still, in: dir, name: "\(name)-live", identifier: id)
             let video = try await LivePhotoMaker.makeVideo(from: clip, in: dir, name: "\(name)-live", identifier: id)
             let saved = try await PhotoSaver.saveLivePhoto(photo: photo, video: video, target: target)
+            remember(saved)
             if let saved, PhotoSaver.isLivePhoto(saved) == false {
                 say("⚠️ 第 \(name) 项存进去了，但相册没有把它识别成实况照片")
             }
@@ -758,7 +810,7 @@ final class SaveService: ObservableObject {
                 try checkCancelled()
                 return .skipped
             }
-            try await PhotoSaver.saveImage(still, target: target)
+            try await remember(PhotoSaver.saveImage(still, target: target))
             return .still
         }
     }
@@ -774,7 +826,7 @@ final class SaveService: ObservableObject {
     /// 按归类分子文件夹：选了相册就用相册名，没选就用平台名
     private func saveVideoOrKeepFile(_ file: URL, title: String, platform: String) async throws {
         do {
-            try await PhotoSaver.saveVideo(file, target: target)
+            try await remember(PhotoSaver.saveVideo(file, target: target))
         } catch {
             let group = safeName(target.album?.localizedTitle ?? platform, max: 80)
             var out = CookiePool.documents.appendingPathComponent("下载", isDirectory: true)

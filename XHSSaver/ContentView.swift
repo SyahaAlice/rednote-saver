@@ -91,12 +91,15 @@ struct DownloadView: View {
     /// 上次看到的剪贴板编号（内容每变一次，系统把编号加一）。nil = 刚打开 App，还没看过
     @State private var seenClip: Int?
     @AppStorage(Prefs.autoPasteKey) private var autoPaste = false
+    /// 排队：保存进行中粘贴进来的链接先放在这里。当前这个结束后，第一条自动填进输入框，由用户自己点保存
+    /// （不自动开始下一个：解析要人看预览、选相册，快速保存也可能要问话）
+    @State private var pending: [String] = []
 
     /// 「自动粘贴」开着时：打开 App、从别处切回来，剪贴板里有新的文字就直接替换输入框里的内容。
     /// 只在编号变了的时候读：系统每读一次都可能弹「允许粘贴」，同样的内容不读第二遍。
     /// 正在保存时不动输入框，也不记编号，等下次切回来再填
     private func pasteIfNew() {
-        guard autoPaste, !service.isRunning else { return }
+        guard autoPaste else { return }
         let board = UIPasteboard.general
         guard board.changeCount != seenClip else { return }
         paste()
@@ -109,7 +112,19 @@ struct DownloadView: View {
         seenClip = board.changeCount
         guard board.hasStrings || board.hasURLs else { return }
         let s = (board.string ?? board.url?.absoluteString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !s.isEmpty { text = s }
+        if !s.isEmpty { take(s) }
+    }
+
+    /// 粘贴进来的文字：空闲时填进输入框；正在保存时放进排队（和正在跑的、已经在排的重复就不加）
+    private func take(_ pasted: String) {
+        let s = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return }
+        guard service.isRunning else {
+            text = s
+            return
+        }
+        let running = service.lastInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s != running, !pending.contains(s) { pending.append(s) }
     }
 
     private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -137,6 +152,7 @@ struct DownloadView: View {
                         .frame(height: 170)
                     if !web.offline.isEmpty { offlineCard }
                     inputCard
+                    if !pending.isEmpty { queueCard }
                     actionButtons
                     if service.isRunning { cancelButton }
                     if !service.log.isEmpty { progressCard }
@@ -154,7 +170,13 @@ struct DownloadView: View {
             .onAppear { if seenClip == nil { pasteIfNew() } }
             // 中途失败或取消：输入框空着（保存时清掉了，或者是从快捷指令进来的）就把这次的链接贴回去，可以再点一次
             .onChange(of: service.phase) { phase in
-                if (phase == .failed || phase == .cancelled) && empty { text = service.lastInput }
+                // 这一个结束了、输入框空着：排队里有就取出第一条；没有而且是失败 / 取消，就把这次的链接贴回去
+                guard phase == .finished || phase == .failed || phase == .cancelled, empty else { return }
+                if !pending.isEmpty {
+                    text = pending.removeFirst()
+                } else if phase != .finished {
+                    text = service.lastInput
+                }
             }
             .onChange(of: scenePhase) { phase in
                 // 退到后台时记下编号：在 App 里自己复制的东西（比如下载直链）回来时不会被填进去。
@@ -219,7 +241,7 @@ struct DownloadView: View {
                 ZStack {
                     if text.isEmpty {
                         PasteButton(payloadType: String.self) { strings in
-                            if let s = strings.first { text = s }
+                            if let s = strings.first { take(s) }
                         }
                         .buttonBorderShape(.capsule)
                         .labelStyle(.titleAndIcon)
@@ -249,7 +271,35 @@ struct DownloadView: View {
     private func start(_ mode: SaveMode) {
         editing = false
         let input = text
+        // 开始后把输入框腾出来：保存期间还能接着粘贴下一个（进排队）。这次的链接记在 service.lastInput 里，
+        // 失败或取消时会贴回来
+        text = ""
         Task { _ = try? await service.save(text: input, mode: mode) }
+    }
+
+    // 排队里的链接：一行一条，可以单独拿掉
+    private var queueCard: some View {
+        Card {
+            Text("排队 \(pending.count) 个")
+                .font(.subheadline.weight(.semibold))
+            ForEach(Array(pending.enumerated()), id: \.offset) { index, line in
+                HStack(spacing: 8) {
+                    Text(line)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Button {
+                        if index < pending.count { pending.remove(at: index) }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .accessibilityIdentifier("queue")
     }
 
     /// 用上一次的链接、上一次的方式再来一遍（输入框里已经换成别的内容也不受影响）
@@ -371,6 +421,15 @@ struct DownloadView: View {
                 }
                 .buttonStyle(ChipButtonStyle())
                 .accessibilityIdentifier("retry")
+            }
+            if service.canPlace {
+                Button {
+                    Task { await service.placeLastSaved() }
+                } label: {
+                    Label("放进相册…", systemImage: "rectangle.stack.badge.plus")
+                }
+                .buttonStyle(ChipButtonStyle())
+                .accessibilityIdentifier("place-album")
             }
             if service.phase == .finished, service.savedAlbum != nil {
                 Button {
