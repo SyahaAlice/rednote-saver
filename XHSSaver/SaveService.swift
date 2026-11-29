@@ -182,6 +182,8 @@ final class SaveService: ObservableObject {
     /// 正在跑的保存任务，「取消」时用
     private var current: Task<String, Error>?
     private var referer = ""
+    /// 这一次保存的图片要不要先去掉自带的说明（只有小红书的图带，见 ImageNotes）
+    private var stripNotes = false
     private var target = SaveTarget()
 
     /// 记一行进度。detail = true 的是细节，只进完整过程，不出现在关键节点里
@@ -686,6 +688,7 @@ final class SaveService: ObservableObject {
     /// complete = 存了东西而且没有失败项（用户自己选择跳过的不算失败）
     private func saveItems(_ note: ParsedNote) async throws -> (summary: String, complete: Bool) {
         referer = note.referer
+        stripNotes = note.platform == "小红书"
         let dir = try LiveTools.workDir("note-\(note.id)")
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -709,7 +712,7 @@ final class SaveService: ObservableObject {
                 case .image:
                     say("第 \(n) 项：\(item.localFile == nil ? "下载图片…" : "保存图片…")", detail: true)
                     if let file = try await fileFor(item, dir: dir, name: n, what: "原图") {
-                        try await remember(PhotoSaver.saveImage(file, target: target))
+                        try await remember(PhotoSaver.saveImage(withoutNotes(file, dir: dir, name: n), target: target))
                         images += 1
                     } else {
                         skipped += 1
@@ -787,11 +790,27 @@ final class SaveService: ObservableObject {
         return try await Downloader.download(item.fallback, to: dir, name: "\(name)-fallback", referer: referer)
     }
 
+    /// 小红书的图：保存前去掉它自己写在图里的说明（只改元数据，不重新压缩）。别的网站的图原样返回
+    private func withoutNotes(_ file: URL, dir: URL, name: String) -> URL {
+        guard stripNotes else { return file }
+        switch ImageNotes.strip(file, in: dir) {
+        case .none:
+            return file
+        case .cleaned(let clean):
+            say("第 \(name) 项：去掉了小红书写在图里的说明", detail: true)
+            return clean
+        case .stuck:
+            say("第 \(name) 项：这张图的格式去不掉说明（要去掉就得重新压缩），原样保存", detail: true)
+            return file
+        }
+    }
+
     private enum LiveOutcome { case live, still, skipped }
 
     /// 存成实况照片；任何一步失败都先问用户要不要只存静态图；存完回读确认确实是实况
     private func saveLive(_ item: NoteMedia, dir: URL, name: String) async throws -> LiveOutcome {
-        guard let still = try await fileFor(item, dir: dir, name: name, what: "原图") else { return .skipped }
+        guard let original = try await fileFor(item, dir: dir, name: name, what: "原图") else { return .skipped }
+        let still = withoutNotes(original, dir: dir, name: name)
         do {
             let clip = try await Downloader.download(item.liveVideoURLs, to: dir, name: "\(name)-clip", referer: referer)
             let id = UUID().uuidString

@@ -53,7 +53,9 @@ enum PhotoSaver {
         try await PHPhotoLibrary.shared().performChanges {
             let req = PHAssetCreationRequest.forAsset()
             fill(req)
-            if let d = target.creationDate { req.creationDate = d }
+            // 「按发布时间」关着时明确写成现在：不写的话系统会用文件自带的时间
+            // （X 的视频、带拍摄信息的照片里都有），看起来就像自动按发布日期存了
+            req.creationDate = target.creationDate ?? Date()
             if let album = target.album, let placeholder = req.placeholderForCreatedAsset,
                let change = PHAssetCollectionChangeRequest(for: album) {
                 change.addAssets([placeholder] as NSArray)
@@ -166,11 +168,19 @@ enum Albums {
             for style in Style.allCases {
                 var t = NSRegularExpression.escapedPattern(for: style.template)
                 t = t.replacingOccurrences(of: NSRegularExpression.escapedPattern(for: "{用户名}"), with: "(.+?)")
+                // ID 那一段不能跨过括号：「名字（xhs_1）（dy_2）」这种没用分隔符隔开的，不能读出一个 ID「1）（dy_2」
                 t = t.replacingOccurrences(of: NSRegularExpression.escapedPattern(for: "{前缀}") +
-                                           NSRegularExpression.escapedPattern(for: "{ID}"), with: "(.+?)")
+                                           NSRegularExpression.escapedPattern(for: "{ID}"), with: "([^（）【】]+?)")
                 if let re = try? NSRegularExpression(pattern: "^" + t + "$") { patterns.append((style, re)) }
             }
             self.patterns = patterns
+        }
+
+        /// 括号里的一段去掉认识的前缀（任何平台的，长的优先）之后剩下的 ID；不是以认识的前缀开头返回 nil
+        func strip(_ tag: String) -> String? {
+            let t = tag.trimmingCharacters(in: .whitespaces)
+            guard let hit = table.first(where: { !$0.0.isEmpty && t.hasPrefix($0.0) }) else { return nil }
+            return String(t.dropFirst(hit.0.count)).trimmingCharacters(in: .whitespaces)
         }
 
         func parse(_ title: String) -> (style: Style, entries: [Entry])? {
@@ -238,20 +248,23 @@ enum Albums {
     /// 这次的账号在不在相册名里，看的是**括号里有没有这个 ID**（用户定的），不看昵称：
     /// 作者改过昵称、相册名里的昵称是手改过的，只要括号里的 ID 对得上，就已经在里面了，不再往斜杠后面接一遍
     static func mergedName(existing title: String, adding entries: [Entry]) -> String? {
-        if let old = parse(title) {
+        let reader = NameReader()
+        let inside = bracketed(title)
+        /// 括号里已经有这个 ID 了
+        func present(_ id: String) -> Bool { inside.contains { has($0, anyOf: [id], reader: reader) } }
+        if let old = reader.parse(title) {
             let have = Set(old.entries.map(\.cleanID).filter { !$0.isEmpty })
             let add = resolve(entries).filter { e in
-                if !e.cleanID.isEmpty { return !have.contains(e.cleanID) }
+                if !e.cleanID.isEmpty { return !have.contains(e.cleanID) && !present(e.cleanID) }
                 return !old.entries.contains { $0.platform == e.platform && $0.name == e.name }
             }
             guard !add.isEmpty else { return nil }
             let name = compose(old.style, old.entries + add)
             return name == title ? nil : name
         }
-        let inside = bracketed(title)
         let add = resolve(entries).filter { e in
             let id = e.cleanID
-            return !id.isEmpty && !mentions(title, e) && !inside.contains { hasWholeID($0, id) }
+            return !id.isEmpty && !mentions(title, e) && !present(id)
         }
         guard !add.isEmpty else { return nil }
         return title + Prefs.multiSeparator + compose(.normal, add)
@@ -335,25 +348,43 @@ enum Albums {
     /// 手写的名字拆不开：ID 只认（）和【】里的，括号外面当名字看
     static func level(of title: String, entries: [Entry], ids: Set<String>, names: Set<String>,
                       reader: NameReader) -> Match.Level? {
-        if let parsed = reader.parse(title) {
-            let theirIDs = parsed.entries.map(\.cleanID)
-            if theirIDs.contains(where: { ids.contains($0) }) { return .exact }
-            if theirIDs.contains(where: { theirs in ids.contains { theirs.contains($0) } }) { return .id }
-            let theirNames = parsed.entries.map { $0.name.trimmingCharacters(in: .whitespaces) }
-            if theirNames.contains(where: { theirs in names.contains { theirs.contains($0) } }) { return .name }
-            return nil
-        }
-        // 手写的名字（也包括一个相册名里（）和【】两种写法混着用、按单一模板读不出来的）：
-        // ID 只认写在括号里的——（）是常规写法，【】是「已注销 / 常删作品」写法，ID 都跟在前缀后面。
-        // 括号外面的是名字，不参与 ID 匹配
+        // ID 只看括号里的（用户定的）：（）或【】里的每一段，去掉前缀就是这个 ID，或者里面有完整的这个 ID。
+        // 一个括号一个括号地看，不靠「/」分段：几个账号的括号没用「/」隔开、一个括号里写了两个账号，都认得出来
         let inside = bracketed(title)
-        if entries.contains(where: { mentions(title, $0) })
-            || inside.contains(where: { part in ids.contains { hasWholeID(part, $0) } }) {
+        if inside.contains(where: { has($0, anyOf: ids, reader: reader) }) { return .exact }
+        // 模板被改成不带括号的写法时括号里找不到：按规则写的「前缀 + ID」、按模板读出来的 ID 也算
+        if entries.contains(where: { mentions(title, $0) }) { return .exact }
+        if let parsed = reader.parse(title), parsed.entries.contains(where: { ids.contains($0.cleanID) }) {
             return .exact
         }
-        if ids.contains(where: { title.contains($0) }) { return .id }
-        if names.contains(where: { title.contains($0) }) { return .name }
+        // 含有这个 ID：有括号就只在括号里找，没有括号（纯手写的名字）才看整个名字
+        let scope = inside.isEmpty ? [title] : inside
+        if scope.contains(where: { part in ids.contains { part.contains($0) } }) { return .id }
+        // 用户名只和括号外面的部分比
+        let outside = outsideBrackets(title)
+        if names.contains(where: { outside.contains($0) }) { return .name }
         return nil
+    }
+
+    /// 括号里的一段里有没有这些 ID 中的一个：去掉前缀之后正好是它，或者里面有完整的它
+    static func has(_ part: String, anyOf ids: Set<String>, reader: NameReader) -> Bool {
+        if let id = reader.strip(part), ids.contains(id) { return true }
+        return ids.contains { hasWholeID(part, $0) }
+    }
+
+    /// 相册名去掉各个括号（连同里面的内容）之后剩下的部分，也就是用户名那部分
+    static func outsideBrackets(_ title: String) -> String {
+        var out = "", depth = 0
+        for c in title {
+            if c == "（" || c == "【" {
+                depth += 1
+            } else if c == "）" || c == "】" {
+                depth = max(0, depth - 1)
+            } else if depth == 0 {
+                out.append(c)
+            }
+        }
+        return out
     }
 
     /// 用户自己输入文字搜相册名（比较规则见 title(_:matches:)，和「相册」页是同一套）
