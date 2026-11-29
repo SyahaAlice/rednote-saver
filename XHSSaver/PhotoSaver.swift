@@ -183,6 +183,12 @@ enum Albums {
             return String(t.dropFirst(hit.0.count)).trimmingCharacters(in: .whitespaces)
         }
 
+        /// 括号里的一段是哪个平台的写法（看它以哪个平台的前缀开头）；认不出来返回 nil
+        func platform(of tag: String) -> String? {
+            let t = tag.trimmingCharacters(in: .whitespaces)
+            return table.first(where: { !$0.0.isEmpty && t.hasPrefix($0.0) })?.1
+        }
+
         func parse(_ title: String) -> (style: Style, entries: [Entry])? {
             for (style, re) in patterns {
                 if let entries = read(title, re) { return (style, entries) }
@@ -291,7 +297,8 @@ enum Albums {
             /// ID 对上了：按规则写的相册名里，ID 那一部分就是这个 ID；手写的相册名里有完整的这个 ID
             /// （见 hasWholeID）。确定就是它，快速保存会直接放入
             case exact
-            /// 这个 ID 只是相册名里更长一串的一部分：不一定是，让用户自己定
+            /// 这个 ID 只是相册名里更长一串的一部分，而且那一串不是同一个平台的写法（或者认不出平台）：
+            /// 不一定是，让用户自己定。同平台的更长的 ID 是别的作者，不算匹配
             case id
             /// 只对上了用户名：昵称可能重名
             case name
@@ -357,9 +364,16 @@ enum Albums {
         if let parsed = reader.parse(title), parsed.entries.contains(where: { ids.contains($0.cleanID) }) {
             return .exact
         }
-        // 含有这个 ID：有括号就只在括号里找，没有括号（纯手写的名字）才看整个名字
+        // 含有这个 ID：有括号就只在括号里找，没有括号（纯手写的名字）才看整个名字。
+        // 同一个平台的 ID 不会重复（用户定的）：括号里是同平台的另一个更长的 ID、只是碰巧包含这一串，
+        // 那是别的作者，不算匹配，也不列成候选。别的平台、认不出平台的才列成「含有这个 ID」
+        let mine = Set(entries.map(\.platform))
         let scope = inside.isEmpty ? [title] : inside
-        if scope.contains(where: { part in ids.contains { part.contains($0) } }) { return .id }
+        if scope.contains(where: { part in
+            guard ids.contains(where: { part.contains($0) }) else { return false }
+            if let theirs = reader.platform(of: part), mine.contains(theirs) { return false }
+            return true
+        }) { return .id }
         // 用户名只和括号外面的部分比
         let outside = outsideBrackets(title)
         if names.contains(where: { outside.contains($0) }) { return .name }
