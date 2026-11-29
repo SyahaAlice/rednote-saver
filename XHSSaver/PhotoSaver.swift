@@ -101,7 +101,8 @@ enum Albums {
         }
     }
 
-    /// 没填的字段沿用上一个账号；没有 ID 也没有用户名的组忽略；完全相同的去重
+    /// 没填的字段沿用上一个账号；没有 ID 也没有用户名的组忽略；同一个账号去重。
+    /// 有 ID 的账号只看平台和 ID 是不是相同：作者改了昵称还是同一个账号，留先出现的那个昵称
     static func resolve(_ raw: [Entry]) -> [Entry] {
         var out: [Entry] = []
         var last = Entry(platform: "", name: "", id: "")
@@ -113,6 +114,9 @@ enum Albums {
             last = e
             if e.id.isEmpty && e.name.isEmpty { continue }
             if e.id.isEmpty, out.contains(where: { $0.platform == e.platform && $0.name == e.name }) { continue }
+            if !e.cleanID.isEmpty, out.contains(where: { $0.platform == e.platform && $0.cleanID == e.cleanID }) {
+                continue
+            }
             if !out.contains(where: { $0.platform == e.platform && $0.cleanID == e.cleanID && $0.name == e.name }) {
                 out.append(e)
             }
@@ -230,16 +234,36 @@ enum Albums {
 
     /// 已有相册 + 这次的账号合并后的新名字；没有新增信息时返回 nil。
     /// 旧名字是按规则写的：把账号并进去重新生成。是手写的名字：原名保留，后面按规则接上这次的账号
+    ///
+    /// 这次的账号在不在相册名里，看的是**括号里有没有这个 ID**（用户定的），不看昵称：
+    /// 作者改过昵称、相册名里的昵称是手改过的，只要括号里的 ID 对得上，就已经在里面了，不再往斜杠后面接一遍
     static func mergedName(existing title: String, adding entries: [Entry]) -> String? {
         if let old = parse(title) {
-            let merged = resolve(old.entries + entries)
-            guard merged.count > resolve(old.entries).count else { return nil }
-            let name = compose(old.style, merged)
+            let have = Set(old.entries.map(\.cleanID).filter { !$0.isEmpty })
+            let add = resolve(entries).filter { e in
+                if !e.cleanID.isEmpty { return !have.contains(e.cleanID) }
+                return !old.entries.contains { $0.platform == e.platform && $0.name == e.name }
+            }
+            guard !add.isEmpty else { return nil }
+            let name = compose(old.style, old.entries + add)
             return name == title ? nil : name
         }
-        let add = resolve(entries).filter { !$0.cleanID.isEmpty && !mentions(title, $0) }
+        let inside = bracketed(title)
+        let add = resolve(entries).filter { e in
+            let id = e.cleanID
+            return !id.isEmpty && !mentions(title, e) && !inside.contains { hasWholeID($0, id) }
+        }
         guard !add.isEmpty else { return nil }
         return title + Prefs.multiSeparator + compose(.normal, add)
+    }
+
+    /// 相册名里各个括号里面的内容：（）是常规写法，【】是「已注销 / 常删作品」写法
+    static func bracketed(_ title: String) -> [String] {
+        var inside: [String] = []
+        for (open, close) in [("（", "）"), ("【", "】")] as [(Character, Character)] {
+            inside += title.split(separator: open).dropFirst().map { String($0.prefix { $0 != close }) }
+        }
+        return inside
     }
 
     static func rename(_ album: PHAssetCollection, to title: String) async throws {
@@ -322,10 +346,7 @@ enum Albums {
         // 手写的名字（也包括一个相册名里（）和【】两种写法混着用、按单一模板读不出来的）：
         // ID 只认写在括号里的——（）是常规写法，【】是「已注销 / 常删作品」写法，ID 都跟在前缀后面。
         // 括号外面的是名字，不参与 ID 匹配
-        var inside: [String] = []
-        for (open, close) in [("（", "）"), ("【", "】")] as [(Character, Character)] {
-            inside += title.split(separator: open).dropFirst().map { String($0.prefix { $0 != close }) }
-        }
+        let inside = bracketed(title)
         if entries.contains(where: { mentions(title, $0) })
             || inside.contains(where: { part in ids.contains { hasWholeID(part, $0) } }) {
             return .exact
