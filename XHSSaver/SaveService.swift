@@ -1,5 +1,6 @@
 import Foundation
 import Photos
+import UIKit
 
 /// 弹窗提问：options 是按钮文字，返回点了第几个；点「取消/跳过」返回 nil
 struct ChoicePrompt: Identifiable {
@@ -25,6 +26,22 @@ enum AlbumDecision {
     case none
     /// 点了「返回」：回到预览页重新勾选
     case back
+}
+
+/// 下载页顶上弹一下就消失的提示（自动粘贴进了新链接、补放进了相册之类）
+struct Toast: Identifiable, Equatable {
+    enum Kind { case info, success, failure }
+    let id = UUID()
+    let text: String
+    let kind: Kind
+
+    var icon: String {
+        switch self.kind {
+        case .info: return "doc.on.clipboard"
+        case .success: return "checkmark.circle.fill"
+        case .failure: return "exclamationmark.circle.fill"
+        }
+    }
 }
 
 /// 保存流程走到哪一步。以前这些状态散在 isRunning、几个弹窗变量和日志文字里，现在集中写在这里，
@@ -162,6 +179,19 @@ final class SaveService: ObservableObject {
     private var previewContinuation: CheckedContinuation<PreviewChoice?, Never>?
     /// 这次要下载的直链（解析完就有；预览页里改了勾选或清晰度后会更新）
     @Published private(set) var links: [String] = []
+    /// 下载页顶上的提示（显示两秒左右自动消失）
+    @Published var toast: Toast?
+
+    /// 弹一条提示，同时震一下：信息是轻触，成功 / 失败是系统的成功 / 失败震动
+    func notify(_ text: String, _ kind: Toast.Kind = .info) {
+        toast = Toast(text: text, kind: kind)
+        switch kind {
+        case .info: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .success: UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case .failure: UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
     /// 这一次存进相册的照片（系统给的标识）：快速保存之后可以把这一批补放进指定的相册
     @Published private(set) var savedAssetIDs: [String] = []
     /// 补放时选相册页要用的：这一次的平台和作者
@@ -619,9 +649,12 @@ final class SaveService: ObservableObject {
             }
             try await Albums.add(assets, to: album)
             savedAlbum = album
-            say("补放进相册：\(album.localizedTitle ?? "")（\(assets.count) 项）")
+            let title = album.localizedTitle ?? ""
+            say("补放进相册：\(title)（\(assets.count) 项）")
+            notify("已放进「\(title.count > 16 ? String(title.prefix(16)) + "…" : title)」（\(assets.count) 项）", .success)
         } catch {
             say("放进相册没有成功：\(error.localizedDescription)")
+            notify("没有放进相册", .failure)
         }
     }
 

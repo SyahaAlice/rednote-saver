@@ -102,29 +102,38 @@ struct DownloadView: View {
         guard autoPaste else { return }
         let board = UIPasteboard.general
         guard board.changeCount != seenClip else { return }
-        paste()
+        paste(auto: true)
     }
 
     /// 自动粘贴用：把剪贴板里的文字填进输入框（没有文字就不动）。App 自己读剪贴板，系统可能弹「允许粘贴」；
     /// 在系统设置里把「从其他 App 粘贴」设成「允许」后就不弹了
-    private func paste() {
+    private func paste(auto: Bool = false) {
         let board = UIPasteboard.general
         seenClip = board.changeCount
         guard board.hasStrings || board.hasURLs else { return }
         let s = (board.string ?? board.url?.absoluteString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !s.isEmpty { take(s) }
+        if !s.isEmpty { take(s, auto: auto) }
     }
 
     /// 粘贴进来的文字：空闲时填进输入框；正在保存时放进排队（和正在跑的、已经在排的重复就不加）
-    private func take(_ pasted: String) {
+    /// auto = 自动粘贴（切回 App 时）。自动粘贴和进排队都弹一条提示、轻震一下：这两种情况输入框没被你碰过，
+    /// 不提示的话看不出发生了什么。手点「粘贴」填进输入框的不提示（用户要求过：粘贴、清空不做额外反馈）
+    private func take(_ pasted: String, auto: Bool = false) {
         let s = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return }
         guard service.isRunning else {
+            let changed = s != text.trimmingCharacters(in: .whitespacesAndNewlines)
             text = s
+            if auto && changed { service.notify("已粘贴新链接") }
             return
         }
         let running = service.lastInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s != running, !pending.contains(s) { pending.append(s) }
+        if s == running || pending.contains(s) {
+            if auto { service.notify("这个链接已经在排队或正在保存") }
+            return
+        }
+        pending.append(s)
+        service.notify("已加入排队（第 \(pending.count) 个）")
     }
 
     private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -166,6 +175,19 @@ struct DownloadView: View {
             .scrollDismissesKeyboard(.interactively)
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .overlay(alignment: .top) {
+                if let toast = service.toast {
+                    ToastBanner(toast: toast)
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .task(id: toast.id) {
+                            try? await Task.sleep(nanoseconds: 2_200_000_000)
+                            if service.toast?.id == toast.id { service.toast = nil }
+                        }
+                        .onTapGesture { service.toast = nil }
+                }
+            }
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: service.toast)
             .animation(.easeInOut(duration: 0.2), value: service.log.count)
             .onAppear { if seenClip == nil { pasteIfNew() } }
             // 中途失败或取消：输入框空着（保存时清掉了，或者是从快捷指令进来的）就把这次的链接贴回去，可以再点一次
@@ -470,6 +492,37 @@ struct DownloadView: View {
                 .accessibilityIdentifier("details")
             }
         }
+    }
+}
+
+/// 下载页顶上弹出的提示条：图标 + 一句话，两秒左右自动收起，点一下也收起
+private struct ToastBanner: View {
+    let toast: Toast
+
+    private var tint: Color {
+        switch toast.kind {
+        case .info: return Theme.violet
+        case .success: return .green
+        case .failure: return .orange
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: toast.icon)
+                .font(.title3)
+                .foregroundStyle(tint)
+            Text(toast.text)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(tint.opacity(0.35), lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .padding(.horizontal, 16)
+        .accessibilityIdentifier("toast")
     }
 }
 
