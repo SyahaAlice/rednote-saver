@@ -231,30 +231,3 @@ enum Prefs {
 }
 
 /// 下载记录：只记「平台:作品ID → 保存时间」，一万条也不到 1 MB；放在 App 内部数据里，不出现在「文件」App
-enum History {
-    private static var file: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("history.json")
-    }
-
-    private static func load() -> [String: Double] {
-        guard let data = try? Data(contentsOf: file),
-              let d = try? JSONDecoder().decode([String: Double].self, from: data) else { return [:] }
-        return d
-    }
-
-    static func savedDate(_ key: String) -> Date? {
-        load()[key].map { Date(timeIntervalSince1970: $0) }
-    }
-
-    static func record(_ key: String) {
-        var d = load()
-        d[key] = Date().timeIntervalSince1970
-        if let data = try? JSONEncoder().encode(d) { try? data.write(to: file, options: .atomic) }
-    }
-
-    static var count: Int { load().count }
-
-    static func clear() { try? FileManager.default.removeItem(at: file) }
-}

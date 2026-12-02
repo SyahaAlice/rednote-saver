@@ -197,6 +197,8 @@ final class SaveService: ObservableObject {
     /// 补放时选相册页要用的：这一次的平台和作者
     private var placePlatform = ""
     private var placeAuthor: Author?
+    /// 这一次的详细下载记录（补放进相册后要更新它）
+    private var lastRecord: History.Record?
     /// 上一次保存用的文字和方式：失败或取消后贴回输入框、「重试」用
     @Published private(set) var lastInput = ""
     private(set) var lastMode = SaveMode.organize
@@ -392,6 +394,7 @@ final class SaveService: ObservableObject {
         links = []
         savedAlbum = nil
         savedAssetIDs = []
+        lastRecord = nil
         latest = ""
         useFallbackForAll = false
         lastInput = text
@@ -607,6 +610,17 @@ final class SaveService: ObservableObject {
         let result = try await saveItems(note)
         // 有失败项时不记：下次再存不会被当成「已经保存过」
         if result.complete { History.record(note.historyKey) }
+        // 详细记录：存进去的照片、作者、标题、链接、放进的相册（以后按作者重新归类用）。有存进去的就记
+        if !savedAssetIDs.isEmpty {
+            let a = note.author
+            let r = History.Record(key: note.historyKey, date: Date(), platform: note.platform, title: note.title,
+                                   link: lastInput, authorName: a?.name ?? "", authorID: a?.primaryID ?? "",
+                                   authorIDs: a?.ids ?? [], idLabel: a?.idLabel ?? "",
+                                   assetIDs: savedAssetIDs, albumID: target.album?.localIdentifier ?? "",
+                                   albumTitle: target.album?.localizedTitle ?? "")
+            History.add(r)
+            lastRecord = r
+        }
         return result.summary
     }
 
@@ -649,6 +663,12 @@ final class SaveService: ObservableObject {
             }
             try await Albums.add(assets, to: album)
             savedAlbum = album
+            if var r = lastRecord {
+                r.albumID = album.localIdentifier
+                r.albumTitle = album.localizedTitle ?? ""
+                History.add(r)  // 同一个 id 再追加一行，读的时候用后面这份
+                lastRecord = r
+            }
             let title = album.localizedTitle ?? ""
             say("补放进相册：\(title)（\(assets.count) 项）")
             notify("已放进「\(title.count > 16 ? String(title.prefix(16)) + "…" : title)」（\(assets.count) 项）", .success)

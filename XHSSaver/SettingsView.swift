@@ -33,6 +33,8 @@ struct SettingsView: View {
     @State private var showImport = false
     @State private var transferNote = ""
     @State private var historyCount = History.count
+    @State private var detailedCount = 0
+    @State private var showReclassify = false
     @State private var confirmClearHistory = false
     /// 相册命名的两组设置平时很少改，默认收起
     @State private var showPrefixes = false
@@ -65,8 +67,19 @@ struct SettingsView: View {
                         Text("下载记录：\(historyCount) 条")
                         Spacer()
                         Button("清空", role: .destructive) { confirmClearHistory = true }
-                            .disabled(historyCount == 0)
+                            .disabled(historyCount == 0 && detailedCount == 0)
                     }
+                    Button {
+                        showReclassify = true
+                    } label: {
+                        HStack {
+                            Text("按作者重新归类…")
+                            Spacer()
+                            Text("\(detailedCount) 条可用").foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(detailedCount == 0)
+                    .accessibilityIdentifier("reclassify")
                 } header: {
                     Label("保存", systemImage: "square.and.arrow.down")
                 } footer: {
@@ -255,6 +268,7 @@ struct SettingsView: View {
                 Button("清空 \(historyCount) 条记录", role: .destructive) {
                     History.clear()
                     historyCount = History.count
+                    detailedCount = 0
                 }
                 Button("取消", role: .cancel) {}
             } message: {
@@ -263,6 +277,7 @@ struct SettingsView: View {
             .sheet(item: $loginAccount, onDismiss: { pool = CookiePool.summaries() }) { a in
                 WebLoginView(account: a)
             }
+            .sheet(isPresented: $showReclassify) { ReclassifyView() }
             .sheet(isPresented: $showAdd) {
                 AddAccountView { account in
                     showAdd = false
@@ -297,6 +312,7 @@ struct SettingsView: View {
             .task {
                 pool = CookiePool.summaries()
                 historyCount = History.count
+                detailedCount = await Task.detached { History.detailedCount }.value
                 if version == nil { await run { try await YtDlp.version() } }
                 if gallery == nil { await runGallery { try await YtDlp.galleryVersion() } }
             }
