@@ -13,7 +13,10 @@ enum CookiePool {
 
     /// 短链 / 别名域名 → 实际网站（rednote.com 算小红书，国内版、海外版账号可以混在一个号池里）
     static let siteAlias: [(String, String)] = [
-        ("b23.tv", "bilibili.com"),
+        // B 站的分享短链：以前是 b23.tv，现在 App 分享出来的是 bili2233.cn（还有 bili22 / bili23 / bili33 这几个）。
+        // 不在这里的话认不出是 B 站：号池里的 B 站 cookie 用不上，失败后还会拿短链域名去开「登录页」
+        ("b23.tv", "bilibili.com"), ("bili2233.cn", "bilibili.com"), ("bili22.cn", "bilibili.com"),
+        ("bili23.cn", "bilibili.com"), ("bili33.cn", "bilibili.com"), ("bilibili.cc", "bilibili.com"),
         ("xhslink.com", "xiaohongshu.com"), ("xhslink.cn", "xiaohongshu.com"), ("rednote.com", "xiaohongshu.com"),
         ("v.douyin.com", "douyin.com"), ("iesdouyin.com", "douyin.com"),
         ("twitter.com", "x.com"), ("t.co", "x.com"),

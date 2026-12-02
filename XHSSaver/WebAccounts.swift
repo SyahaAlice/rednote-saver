@@ -52,10 +52,7 @@ struct SitePreset: Identifiable {
         // 小红书：手机版网页只有「打开 App」，没有登录入口；桌面版会弹出登录框（手机号 + 验证码）
         SitePreset(title: "小红书", site: "xiaohongshu.com", loginURL: "https://www.xiaohongshu.com/explore",
                    desktop: true),
-        // 哔哩哔哩：手机版登录页在 iPhone 上会被带去 bili2233.cn（「打开 App / 下载 App」的页面），没有登录入口；
-        // 请求桌面网站时是电脑版登录页：扫码、密码、短信都有
-        SitePreset(title: "哔哩哔哩", site: "bilibili.com", loginURL: "https://passport.bilibili.com/login",
-                   desktop: true),
+        SitePreset(title: "哔哩哔哩", site: "bilibili.com", loginURL: "https://passport.bilibili.com/login"),
         SitePreset(title: "微博", site: "weibo.com", loginURL: "https://weibo.com/login.php"),
         SitePreset(title: "Instagram", site: "instagram.com", loginURL: "https://www.instagram.com/accounts/login/"),
         SitePreset(title: "X", site: "x.com", loginURL: "https://x.com/i/flow/login"),
