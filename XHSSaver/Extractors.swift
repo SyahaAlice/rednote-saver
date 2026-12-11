@@ -361,8 +361,10 @@ struct YtDlpExtractor: SiteExtractor {
             }
             let platform = Self.platformName(r.extractor, host: url.host ?? "")
             // B 站封面：yt-dlp 给的封面地址就是原始尺寸的封面图
-            let coverMode = platform == "哔哩哔哩" && r.thumbnail != nil ? Prefs.biliCover : .off
-            let cover = r.thumbnail.map { NoteMedia(kind: .image, original: [$0], fallback: []) }
+            // 设成「不保存」时封面也照样解析出来（预览页里列出、默认不勾，想要可以勾上），只是默认不存
+            let isBili = platform == "哔哩哔哩" && r.thumbnail != nil
+            let coverMode = isBili ? Prefs.biliCover : .off
+            let cover = isBili ? r.thumbnail.map { NoteMedia(kind: .image, original: [$0], fallback: []) } : nil
             if coverMode == .only { service.say("按设置只保存封面，不下载视频") }
             let fetch: @MainActor (Set<Int>?, Int) async throws -> [NoteMedia] = { selection, maxHeight in
                 // selection：用户在预览页选中的项。占位的顺序是「视频 0..<count，然后是封面」
@@ -395,7 +397,8 @@ struct YtDlpExtractor: SiteExtractor {
                     }
                     items = got.items
                 }
-                if coverMode == .withVideo, let cover, selection?.contains(count) ?? true { items.append(cover) }
+                // 封面排在视频后面（下标 count）。预览页勾了就存；快速保存（没有预览）只在「和视频一起保存」时存
+                if let cover, selection?.contains(count) ?? (coverMode == .withVideo) { items.append(cover) }
                 return items
             }
             // 占位：下载前还不知道每一项是图片还是视频，fetch 之后换成真正的内容。
@@ -405,7 +408,7 @@ struct YtDlpExtractor: SiteExtractor {
             var placeholders = Array(repeating: placeholder, count: count)
             if let cover, coverMode == .only {
                 placeholders = [cover]
-            } else if let cover, coverMode == .withVideo {
+            } else if let cover {
                 placeholders.append(cover)
             }
             let ids = ([r.handle] + r.uploaderIDs).filter { !$0.isEmpty }
@@ -422,6 +425,7 @@ struct YtDlpExtractor: SiteExtractor {
                 note.heights = r.heights
                 note.linksByHeight = r.links
             }
+            if cover != nil, coverMode == .off { note.unselected = [count] }
             return note
         } catch {
             try? FileManager.default.removeItem(at: dir)

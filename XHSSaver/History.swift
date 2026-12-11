@@ -97,6 +97,31 @@ enum History {
 
     static var count: Int { load().count }
 
+    /// 这个作者之前存过、现在还不在任何（自己建的）相册里的照片。
+    /// 同一个平台、作者的 ID 有一个对得上就算；照片已经删掉的不算
+    static func unplaced(platform: String, author: Author) -> [PHAsset] {
+        let mine = Set(([author.primaryID] + author.ids).filter { !$0.isEmpty })
+        guard !mine.isEmpty else { return [] }
+        var ids: [String] = []
+        for r in records() where r.platform == platform && !r.assetIDs.isEmpty {
+            let theirs = Set(([r.authorID] + r.authorIDs).filter { !$0.isEmpty })
+            if !theirs.isDisjoint(with: mine) { ids += r.assetIDs }
+        }
+        guard !ids.isEmpty else { return [] }
+        return notInAnyAlbum(Array(Set(ids)))
+    }
+
+    /// 这些照片里还没放进任何自己建的相册的
+    static func notInAnyAlbum(_ ids: [String]) -> [PHAsset] {
+        var out: [PHAsset] = []
+        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { a, _, _ in
+            if PHAssetCollection.fetchAssetCollectionsContaining(a, with: .album, options: nil).count == 0 {
+                out.append(a)
+            }
+        }
+        return out
+    }
+
     /// 有照片和作者、能用来重新归类的记录条数
     static var detailedCount: Int { records().filter { !$0.assetIDs.isEmpty }.count }
 
@@ -166,12 +191,17 @@ enum Reclassify {
                     Albums.level(of: $0.1, entries: entries, ids: ids, names: names, reader: reader) == .exact
                 }
                 let target: ReclassifyGroup.Target
+                var take = assets
                 switch exact.count {
                 case 1: target = .album(exact[0].0, exact[0].1)
-                case 0: target = .create(Albums.ruleName(platform: g.platform, author: g.author))
+                case 0:
+                    // 没有这个作者的相册：只算还不在任何相册里的照片（已经被手动放进别的相册的不动）
+                    take = History.notInAnyAlbum(assets.map(\.localIdentifier))
+                    target = .create(Albums.ruleName(platform: g.platform, author: g.author))
                 default: target = .ambiguous(exact.count)
                 }
-                out.append(ReclassifyGroup(id: key, platform: g.platform, author: g.author, assets: assets, target: target))
+                guard !take.isEmpty else { continue }
+                out.append(ReclassifyGroup(id: key, platform: g.platform, author: g.author, assets: take, target: target))
             }
             return out
         }.value
@@ -236,8 +266,37 @@ struct ReclassifyView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            ForEach(groups) { g in
-                row(g)
+            let found = groups.filter { if case .album = $0.target { return true } else { return false } }
+            let missing = groups.filter { if case .create = $0.target { return true } else { return false } }
+            let unclear = groups.filter { if case .ambiguous = $0.target { return true } else { return false } }
+            if !found.isEmpty {
+                Section("已经有相册的作者（\(found.count)）") {
+                    ForEach(found) { row($0) }
+                }
+            }
+            if !missing.isEmpty {
+                Section {
+                    ForEach(missing) { row($0) }
+                } header: {
+                    HStack {
+                        Text("还没有相册的作者（\(missing.count)）")
+                        Spacer()
+                        let ids = Set(missing.map(\.id))
+                        let all = ids.isSubset(of: chosen)
+                        Button(all ? "全不选" : "全选") {
+                            if all { chosen.subtract(ids) } else { chosen.formUnion(ids) }
+                        }
+                        .font(.footnote)
+                        .disabled(working)
+                    }
+                } footer: {
+                    Text("勾上哪个作者，就给他新建一个按命名规则起名的相册，把他还没放进相册的照片放进去。")
+                }
+            }
+            if !unclear.isEmpty {
+                Section("分不清放哪个相册的（\(unclear.count)）") {
+                    ForEach(unclear) { row($0) }
+                }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -285,7 +344,7 @@ struct ReclassifyView: View {
     private func targetText(_ t: ReclassifyGroup.Target) -> String {
         switch t {
         case .album(_, let title): return "放进「\(title)」"
-        case .create(let name): return "没有这个作者的相册，勾上会新建「\(name)」"
+        case .create(let name): return "新建「\(name)」"
         case .ambiguous(let n): return "有 \(n) 个相册都对得上，分不清，跳过"
         }
     }

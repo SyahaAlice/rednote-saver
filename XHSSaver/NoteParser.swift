@@ -92,6 +92,17 @@ enum NoteParser {
         let (data, _) = try await session.data(for: req)
         let html = String(decoding: data, as: UTF8.self)
         var note = try parse(html: html, noteID: ref.id)
+        // 原片的大小网页数据里没有：问一下服务器（只要文件头，不下载），写进预览页的「原片」那一项
+        if let first = note.qualities.first, first.height == 0, first.label == "原片",
+           let url = note.items.first?.original.first {
+            var head = URLRequest(url: url, timeoutInterval: 8)
+            head.httpMethod = "HEAD"
+            head.setValue("https://www.xiaohongshu.com/", forHTTPHeaderField: "Referer")
+            if let (_, resp) = try? await session.data(for: head), resp.expectedContentLength > 0 {
+                let size = ByteCountFormatter.string(fromByteCount: resp.expectedContentLength, countStyle: .file)
+                note.qualities[0] = VideoQuality(height: 0, label: "原片（" + size + "）")
+            }
+        }
         // 小红书号（redId）不在笔记数据里，要去作者主页取；取不到就让用户在选相册时手动填
         if var author = note.author, let uid = author.ids.last {
             let token = userToken(html: html, noteID: ref.id)

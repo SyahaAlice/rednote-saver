@@ -111,6 +111,8 @@ struct ParsedNote {
     var linksByHeight: [Int: [[URL]]] = [:]
     /// 解析时就拿到多档地址的作品（小红书）：预览页里列的清晰度，第一项是首选。空 = 按 heights 列
     var qualities: [VideoQuality] = []
+    /// 预览页里默认不勾的项（items 的下标）
+    var unselected: Set<Int> = []
 
     /// 预览页里可选的视频清晰度；少于两档就不用选
     var qualityOptions: [VideoQuality] {
@@ -218,7 +220,7 @@ enum Prefs {
             switch self {
             case .withVideo: return "和视频一起保存"
             case .only: return "只保存封面"
-            case .off: return "不保存"
+            case .off: return "解析但默认不保存"
             }
         }
     }

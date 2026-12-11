@@ -18,6 +18,8 @@ struct AlbumRequest: Identifiable {
     let author: Author
     let suggestedName: String
     let matches: [Albums.Match]
+    /// 这个作者之前存过、还不在任何相册里的照片（选相册页提示，可以一起放进这次选的相册）
+    var previous: [PHAsset] = []
 }
 
 enum AlbumDecision {
@@ -179,6 +181,9 @@ final class SaveService: ObservableObject {
     private var previewContinuation: CheckedContinuation<PreviewChoice?, Never>?
     /// 这次要下载的直链（解析完就有；预览页里改了勾选或清晰度后会更新）
     @Published private(set) var links: [String] = []
+    /// 选相册页里「之前存过的也一起放进去」开没开（每次打开选相册页时重置成开）
+    @Published var includePrevious = true
+
     /// 下载页顶上的提示（显示两秒左右自动消失）
     @Published var toast: Toast?
 
@@ -286,7 +291,7 @@ final class SaveService: ObservableObject {
         let request = PreviewRequest(platform: note.platform, title: note.title, author: note.author,
                                      items: note.items, referer: note.referer,
                                      savedBefore: History.savedDate(note.historyKey),
-                                     qualities: note.qualityOptions, initial: initial,
+                                     qualities: note.qualityOptions, unselected: note.unselected, initial: initial,
                                      links: { note.links(selection: $0, height: $1) })
         return await waiting {
             await withCheckedContinuation { (c: CheckedContinuation<PreviewChoice?, Never>) in
@@ -688,7 +693,14 @@ final class SaveService: ObservableObject {
         }
         let exact = Albums.matches(platform: note.platform, author: author).filter { $0.level == .exact }
         guard exact.count == 1 else {
-            say(exact.isEmpty ? "没有完全匹配的相册，不放相册" : "有 \(exact.count) 个相册都完全匹配，不自动放入", detail: true)
+            say(exact.isEmpty ? "没有匹配的相册" : "有 \(exact.count) 个相册都匹配，未放入", detail: true)
+            if exact.isEmpty {
+                let before = History.unplaced(platform: note.platform, author: author).count
+                if before > 0 {
+                    say("这个作者之前存过 \(before) 项，也还没有相册")
+                    notify("这个作者之前存过 \(before) 项，还没有相册")
+                }
+            }
             return nil
         }
         say("放入相册：\(exact[0].title)")
@@ -711,29 +723,41 @@ final class SaveService: ObservableObject {
             return .album(nil)
         }
         try checkCancelled()
-        let request = AlbumRequest(platform: note.platform, author: author,
+        var request = AlbumRequest(platform: note.platform, author: author,
                                    suggestedName: Albums.ruleName(platform: note.platform, author: author),
                                    matches: Albums.matches(platform: note.platform, author: author))
+        request.previous = History.unplaced(platform: note.platform, author: author)
+        includePrevious = true
         let decision = await waiting {
             await withCheckedContinuation { (c: CheckedContinuation<AlbumDecision, Never>) in
                 albumContinuation = c
                 albumRequest = request
             }
         }
+        let album: PHAssetCollection
         switch decision {
-        case .existing(let album):
-            say("放入相册：\(album.localizedTitle ?? "")")
-            return .album(album)
+        case .existing(let chosen):
+            album = chosen
+            say("放入相册：\(chosen.localizedTitle ?? "")")
         case .create(let name):
-            let album = try await Albums.create(name)
+            album = try await Albums.create(name)
             say("新建相册：\(name)")
-            return .album(album)
         case .none:
             return .album(nil)
         case .back:
             say("回到预览", detail: true)
             return .back
         }
+        // 这个作者之前存过、还没放进相册的，用户勾着就一起放进来
+        if includePrevious, !request.previous.isEmpty {
+            do {
+                try await Albums.add(request.previous, to: album)
+                say("之前存过的 \(request.previous.count) 项也放进去了")
+            } catch {
+                say("之前存过的没放进去：\(error.localizedDescription)")
+            }
+        }
+        return .album(album)
     }
 
     // MARK: - 下载并存进相册
@@ -796,7 +820,7 @@ final class SaveService: ObservableObject {
             if let album = target.album?.localizedTitle {
                 summary += "，放进了相册「\(album)」"
             } else {
-                summary += "，没有放入相册（在图库里）"
+                summary += "，未放入相册"
             }
         }
         if skipped > 0 { summary += "，跳过 \(skipped) 项" }

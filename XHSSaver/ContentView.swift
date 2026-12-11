@@ -751,6 +751,20 @@ struct AlbumChoiceView: View {
                         Button("改作者") { editAuthor = true }
                             .buttonStyle(ChipButtonStyle())
                     }
+                    if !request.previous.isEmpty {
+                        // 这个作者之前存过、还没放进任何相册的
+                        Toggle(isOn: $service.includePrevious) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("之前存过 \(request.previous.count) 项，还没放进相册")
+                                    .font(.subheadline)
+                                Text("一起放进这次选的相册")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(Theme.violet)
+                        .accessibilityIdentifier("album-include-previous")
+                    }
                 }
 
                 Section {
