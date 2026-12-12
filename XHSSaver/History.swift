@@ -5,9 +5,9 @@ import SwiftUI
 /// 下载记录。两份文件：
 /// - history.json（老的）：作品 → 最后一次保存的时间，只用来提醒「这个作品已经保存过」
 /// - history-records.jsonl（新的）：每次保存一行，记下存进去的照片、作者、标题、链接、放进的相册。
-///   按作者重新归类（ReclassifyView）用它。一行一条、只往后追加，存的时候不用把整个文件读一遍；
+///   「没放进相册的下载记录」页（ReclassifyView）用它。一行一条、只往后追加，存的时候不用把整个文件读一遍；
 ///   同一条记录后来补放进了相册，就再追加一行同样 id 的，读的时候后面的盖住前面的。
-/// 以前保存的作品只有时间，没有照片和作者，重新归类时用不上
+/// 以前保存的作品只有时间，没有照片和作者，那一页用不上
 enum History {
     /// 一次保存的完整记录
     struct Record: Codable, Identifiable {
@@ -122,7 +122,7 @@ enum History {
         return out
     }
 
-    /// 有照片和作者、能用来重新归类的记录条数
+    /// 有照片和作者、能列进「没放进相册的下载记录」的记录条数
     static var detailedCount: Int { records().filter { !$0.assetIDs.isEmpty }.count }
 
     static func clear() {
@@ -132,43 +132,46 @@ enum History {
     }
 }
 
-// MARK: - 按作者重新归类
+// MARK: - 没放进相册的下载记录
 
-/// 重新归类的计划：同一个作者的照片放一组，找好放进哪个相册
+/// 一个作者还没放进任何相册的照片，和建议放进的相册
 struct ReclassifyGroup: Identifiable {
     enum Target {
         /// 恰好一个完全匹配的相册
         case album(PHAssetCollection, String)
         /// 没有匹配的相册：可以按规则新建一个
         case create(String)
-        /// 好几个相册都完全匹配，分不清：跳过
-        case ambiguous(Int)
+        /// 好几个相册都完全匹配：让用户从里面挑一个
+        case ambiguous([(PHAssetCollection, String)])
     }
 
     let id: String
     let platform: String
     let author: Author
-    /// 还在图库里的照片（删掉的已经去掉）
+    /// 这些照片所在的下载记录（新的在前）
+    let records: [History.Record]
+    /// 还在图库里、还不在任何自己建的相册里的照片
     let assets: [PHAsset]
     let target: Target
 }
 
 enum Reclassify {
-    /// 按作者分组，并给每一组找相册。在后台线程做：相册上千个、记录上千条时会有一阵子
+    /// 只找还不在任何相册里的照片，按作者分组，再给每一组找相册。
+    /// 在后台线程做：相册上千个、记录上千条时会有一阵子
     static func plan() async -> [ReclassifyGroup] {
         await Task.detached(priority: .userInitiated) { () -> [ReclassifyGroup] in
             // 同一个平台、同一个作者 ID 的记录放一组；没有 ID 的按昵称
-            var groups: [String: (platform: String, author: Author, ids: [String])] = [:]
+            var groups: [String: (platform: String, author: Author, records: [History.Record])] = [:]
             var order: [String] = []
             for r in History.records() where !r.assetIDs.isEmpty {
                 let who = r.authorID.isEmpty ? (r.authorIDs.first ?? "") : r.authorID
-                let key = r.platform + ":" + (who.isEmpty ? "name:" + r.authorName : who)
                 if who.isEmpty && r.authorName.isEmpty { continue }
+                let key = r.platform + ":" + (who.isEmpty ? "name:" + r.authorName : who)
                 if groups[key] == nil {
                     groups[key] = (r.platform, r.author, [])
                     order.append(key)
                 }
-                groups[key]?.ids.append(contentsOf: r.assetIDs)
+                groups[key]?.records.append(r)
             }
 
             // 相册只读一遍，每一组拿去比
@@ -180,10 +183,13 @@ enum Reclassify {
             var out: [ReclassifyGroup] = []
             for key in order {
                 guard let g = groups[key] else { continue }
-                var assets: [PHAsset] = []
-                PHAsset.fetchAssets(withLocalIdentifiers: Array(Set(g.ids)), options: nil)
-                    .enumerateObjects { a, _, _ in assets.append(a) }
+                let all = Array(Set(g.records.flatMap(\.assetIDs)))
+                // 已经在任何一个相册里的（包括手动放进别的相册的）都不算；删掉的照片也查不到
+                let assets = History.notInAnyAlbum(all)
                 guard !assets.isEmpty else { continue }
+                let left = Set(assets.map(\.localIdentifier))
+                let records = g.records.filter { !left.isDisjoint(with: $0.assetIDs) }
+
                 let entries = Albums.entries(platform: g.platform, author: g.author)
                 let ids = Set(entries.map(\.cleanID).filter { $0.count >= 4 })
                 let names = Set(entries.map { $0.name.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= 2 })
@@ -191,197 +197,254 @@ enum Reclassify {
                     Albums.level(of: $0.1, entries: entries, ids: ids, names: names, reader: reader) == .exact
                 }
                 let target: ReclassifyGroup.Target
-                var take = assets
                 switch exact.count {
                 case 1: target = .album(exact[0].0, exact[0].1)
-                case 0:
-                    // 没有这个作者的相册：只算还不在任何相册里的照片（已经被手动放进别的相册的不动）
-                    take = History.notInAnyAlbum(assets.map(\.localIdentifier))
-                    target = .create(Albums.ruleName(platform: g.platform, author: g.author))
-                default: target = .ambiguous(exact.count)
+                case 0: target = .create(Albums.ruleName(platform: g.platform, author: g.author))
+                default: target = .ambiguous(exact)
                 }
-                guard !take.isEmpty else { continue }
-                out.append(ReclassifyGroup(id: key, platform: g.platform, author: g.author, assets: take, target: target))
+                out.append(ReclassifyGroup(id: key, platform: g.platform, author: g.author,
+                                           records: records, assets: assets, target: target))
             }
             return out
         }.value
     }
 }
 
-/// 「设置 → 下载记录 → 按作者重新归类」：列出每个作者的照片要放进哪个相册，用户勾选、确认后才放。
-/// 只「放入」，不从原来的相册里移出，也不删照片。按规则不能不经确认往已有相册里放东西，所以一定先列计划
+/// 「设置 → 没放进相册的下载记录」：只列出存过、但还不在任何相册里的照片，按作者分组。
+/// 用户勾选、点确认才放；放好的那一组从列表里去掉，并在下载记录里记下放进了哪个相册。
+/// 只「放入」，不从别的相册移出，也不删照片。按规则不能不经确认往已有相册里放东西，所以默认一个都不勾
 struct ReclassifyView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var groups: [ReclassifyGroup]?
     @State private var chosen: Set<String> = []
+    /// 好几个相册都对得上的那几组，用户挑的是第几个
+    @State private var picks: [String: Int] = [:]
     @State private var working = false
-    @State private var done = ""
-
-    private var selectedCount: Int {
-        (groups ?? []).filter { chosen.contains($0.id) }.reduce(0) { $0 + $1.assets.count }
-    }
+    @State private var result: (title: String, message: String)?
+    @State private var placedAny = false
 
     var body: some View {
         NavigationStack {
             Group {
                 if let groups {
                     if groups.isEmpty {
-                        Text("下载记录里还没有能用来归类的照片。\n这个功能加上之后保存的作品才会记下照片和作者，以前的记录用不上。")
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(.secondary)
-                            .padding(24)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        VStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 40))
+                                .foregroundStyle(.green)
+                            Text(placedAny ? "都放好了" : "没有还没放进相册的下载记录")
+                                .font(.headline)
+                            Text("这里只列出存过、但还不在任何相册里的照片。这个功能加上之前保存的作品没有记下照片，不在这里。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(24)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         list(groups)
                     }
                 } else {
                     VStack(spacing: 12) {
                         ProgressView()
-                        Text("正在对照下载记录和相册…").foregroundStyle(.secondary)
+                        Text("正在找还没放进相册的照片…").foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .navigationTitle("按作者重新归类")
+            .navigationTitle("没放进相册的")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(done.isEmpty ? "取消" : "完成") { dismiss() }
+                    Button(placedAny ? "完成" : "关闭") { dismiss() }
+                        .disabled(working)
                 }
             }
             .task {
-                let found = await Reclassify.plan()
-                groups = found
-                // 默认只勾完全匹配到一个相册的；新建相册的、分不清的不勾
-                chosen = Set(found.filter { if case .album = $0.target { return true } else { return false } }.map(\.id))
+                groups = await Reclassify.plan()
+            }
+            .alert(result?.title ?? "", isPresented: Binding(
+                get: { result != nil }, set: { if !$0 { result = nil } }
+            )) {
+                Button("好") { result = nil }
+            } message: {
+                Text(result?.message ?? "")
             }
         }
         .interactiveDismissDisabled(working)
     }
 
+    /// 这一组现在会放进哪个相册（好几个对得上、还没挑的是 nil）
+    private func destination(_ g: ReclassifyGroup) -> (album: PHAssetCollection?, title: String)? {
+        switch g.target {
+        case .album(let a, let t): return (a, t)
+        case .create(let name): return (nil, name)
+        case .ambiguous(let list):
+            guard let i = picks[g.id], list.indices.contains(i) else { return nil }
+            return (list[i].0, list[i].1)
+        }
+    }
+
+    private var selected: [ReclassifyGroup] {
+        (groups ?? []).filter { chosen.contains($0.id) && destination($0) != nil }
+    }
+
     private func list(_ groups: [ReclassifyGroup]) -> some View {
-        List {
+        let found = groups.filter { if case .album = $0.target { return true } else { return false } }
+        let missing = groups.filter { if case .create = $0.target { return true } else { return false } }
+        let unclear = groups.filter { if case .ambiguous = $0.target { return true } else { return false } }
+        let total = selected.reduce(0) { $0 + $1.assets.count }
+        return List {
             Section {
-                Text("每一组是一个作者在下载记录里的照片。勾上的会放进右边写的相册：只放入，不从原来的相册里移出，也不删照片。已经在那个相册里的不会重复。")
+                Text("下面是存过、但还不在任何相册里的照片，按作者分组。勾上的放进写着的相册，放好的会从这里消失。只放入，不删照片。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            let found = groups.filter { if case .album = $0.target { return true } else { return false } }
-            let missing = groups.filter { if case .create = $0.target { return true } else { return false } }
-            let unclear = groups.filter { if case .ambiguous = $0.target { return true } else { return false } }
             if !found.isEmpty {
-                Section("已经有相册的作者（\(found.count)）") {
-                    ForEach(found) { row($0) }
-                }
+                section("已经有这个作者的相册", found, footer: nil)
             }
             if !missing.isEmpty {
-                Section {
-                    ForEach(missing) { row($0) }
-                } header: {
-                    HStack {
-                        Text("还没有相册的作者（\(missing.count)）")
-                        Spacer()
-                        let ids = Set(missing.map(\.id))
-                        let all = ids.isSubset(of: chosen)
-                        Button(all ? "全不选" : "全选") {
-                            if all { chosen.subtract(ids) } else { chosen.formUnion(ids) }
-                        }
-                        .font(.footnote)
-                        .disabled(working)
-                    }
-                } footer: {
-                    Text("勾上哪个作者，就给他新建一个按命名规则起名的相册，把他还没放进相册的照片放进去。")
-                }
+                section("还没有这个作者的相册", missing,
+                        footer: "勾上的会按命名规则新建一个相册再放进去。")
             }
             if !unclear.isEmpty {
-                Section("分不清放哪个相册的（\(unclear.count)）") {
-                    ForEach(unclear) { row($0) }
-                }
+                section("有几个相册都对得上", unclear,
+                        footer: "点「选相册」挑一个，挑好才能勾。")
             }
         }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                if !done.isEmpty {
-                    Text(done).font(.footnote).foregroundStyle(.secondary)
-                }
-                Button(working ? "正在放入…" : "放入相册（\(selectedCount) 项）") {
-                    Task { await run(groups) }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(working || selectedCount == 0)
-                .accessibilityIdentifier("reclassify-confirm")
+            Button(working ? "正在放入…" : (total == 0 ? "勾选要放的作者" : "放入相册（\(selected.count) 个作者，\(total) 项）")) {
+                Task { await run() }
             }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(working || total == 0)
+            .accessibilityIdentifier("reclassify-confirm")
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(.bar)
         }
     }
 
+    private func section(_ title: String, _ items: [ReclassifyGroup], footer: String?) -> some View {
+        Section {
+            ForEach(items) { row($0) }
+        } header: {
+            HStack {
+                Text("\(title)（\(items.count)）")
+                Spacer()
+                let ids = Set(items.filter { destination($0) != nil }.map(\.id))
+                if !ids.isEmpty {
+                    let all = ids.isSubset(of: chosen)
+                    Button(all ? "全不选" : "全选") {
+                        if all { chosen.subtract(ids) } else { chosen.formUnion(ids) }
+                    }
+                    .font(.footnote)
+                    .disabled(working)
+                }
+            }
+        } footer: {
+            if let footer { Text(footer) }
+        }
+    }
+
     @ViewBuilder
     private func row(_ g: ReclassifyGroup) -> some View {
-        let on = chosen.contains(g.id)
-        let selectable: Bool = { if case .ambiguous = g.target { return false } else { return true } }()
-        Button {
-            guard selectable else { return }
-            if on { chosen.remove(g.id) } else { chosen.insert(g.id) }
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(on ? Color.accentColor : Color.secondary)
-                    .opacity(selectable ? 1 : 0.3)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(g.platform) · \(g.author.name.isEmpty ? g.author.primaryID : g.author.name)")
-                    Text(targetText(g.target) + " · \(g.assets.count) 项")
-                        .font(.footnote)
-                        .foregroundStyle(targetColor(g.target))
+        let dest = destination(g)
+        let on = chosen.contains(g.id) && dest != nil
+        HStack(alignment: .top, spacing: 10) {
+            Button {
+                guard dest != nil else { return }
+                if on { chosen.remove(g.id) } else { chosen.insert(g.id) }
+            } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(on ? Color.accentColor : Color.secondary)
+                        .opacity(dest == nil ? 0.3 : 1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(g.platform) · \(g.author.name.isEmpty ? g.author.primaryID : g.author.name)")
+                        Text("\(g.records.count) 条记录，\(g.assets.count) 项")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        ForEach(g.records.prefix(3)) { r in
+                            Text(r.title.isEmpty ? r.link : r.title)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if g.records.count > 3 {
+                            Text("…还有 \(g.records.count - 3) 条")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let dest {
+                            Text((dest.album == nil ? "新建「" : "放进「") + dest.title + "」")
+                                .font(.footnote)
+                                .foregroundStyle(dest.album == nil ? Color.orange : Color.green)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if case .ambiguous(let list) = g.target {
+                Menu {
+                    ForEach(list.indices, id: \.self) { i in
+                        Button(list[i].1) {
+                            picks[g.id] = i
+                            chosen.insert(g.id)
+                        }
+                    }
+                } label: {
+                    Text(dest == nil ? "选相册" : "换一个").font(.footnote)
                 }
             }
         }
-        .foregroundStyle(.primary)
         .disabled(working)
     }
 
-    private func targetText(_ t: ReclassifyGroup.Target) -> String {
-        switch t {
-        case .album(_, let title): return "放进「\(title)」"
-        case .create(let name): return "新建「\(name)」"
-        case .ambiguous(let n): return "有 \(n) 个相册都对得上，分不清，跳过"
-        }
-    }
-
-    private func targetColor(_ t: ReclassifyGroup.Target) -> Color {
-        switch t {
-        case .album: return .green
-        case .create: return .orange
-        case .ambiguous: return .secondary
-        }
-    }
-
-    private func run(_ groups: [ReclassifyGroup]) async {
+    private func run() async {
+        let todo = selected
+        guard !todo.isEmpty else { return }
         working = true
         defer { working = false }
-        var moved = 0, albums = 0, failed = 0
-        for g in groups where chosen.contains(g.id) {
+        var placed: Set<String> = []
+        var moved = 0, created = 0, failed: [String] = []
+        for g in todo {
+            guard let dest = destination(g) else { continue }
             do {
                 let album: PHAssetCollection
-                switch g.target {
-                case .album(let a, _): album = a
-                case .create(let name): album = try await Albums.create(name)
-                case .ambiguous: continue
+                if let a = dest.album {
+                    album = a
+                } else {
+                    album = try await Albums.create(dest.title)
+                    created += 1
                 }
                 try await Albums.add(g.assets, to: album)
+                // 下载记录里记下放进了哪个相册（追加一行同样 id 的，盖住原来的）
+                for var r in g.records {
+                    r.albumID = album.localIdentifier
+                    r.albumTitle = dest.title
+                    History.add(r)
+                }
                 moved += g.assets.count
-                albums += 1
-                chosen.remove(g.id)
+                placed.insert(g.id)
             } catch {
-                failed += 1
+                failed.append(g.author.name.isEmpty ? g.author.primaryID : g.author.name)
             }
         }
-        done = "放好了：\(albums) 个相册，\(moved) 项" + (failed > 0 ? "；\(failed) 组没放进去" : "")
-        if failed == 0 {
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        } else {
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        chosen.subtract(placed)
+        withAnimation { groups?.removeAll { placed.contains($0.id) } }
+        if !placed.isEmpty { placedAny = true }
+
+        var message = "\(placed.count) 个作者、\(moved) 项放进了相册"
+        if created > 0 { message += "，其中新建了 \(created) 个相册" }
+        message += "。"
+        if !failed.isEmpty {
+            message += "\n\(failed.count) 个没放进去：" + failed.prefix(5).joined(separator: "、")
+                + (failed.count > 5 ? " 等" : "") + "，还留在列表里，可以再试。"
         }
+        result = (failed.isEmpty ? "放好了" : (placed.isEmpty ? "没放进去" : "部分放好了"), message)
+        UINotificationFeedbackGenerator().notificationOccurred(failed.isEmpty ? .success : .error)
     }
 }

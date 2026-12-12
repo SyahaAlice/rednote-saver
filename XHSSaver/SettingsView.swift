@@ -72,11 +72,7 @@ struct SettingsView: View {
                     Button {
                         showReclassify = true
                     } label: {
-                        HStack {
-                            Text("按作者重新归类…")
-                            Spacer()
-                            Text("\(detailedCount) 条可用").foregroundStyle(.secondary)
-                        }
+                        Text("没放进相册的下载记录…")
                     }
                     .disabled(detailedCount == 0)
                     .accessibilityIdentifier("reclassify")

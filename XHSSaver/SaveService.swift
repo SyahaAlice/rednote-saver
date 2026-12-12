@@ -615,7 +615,7 @@ final class SaveService: ObservableObject {
         let result = try await saveItems(note)
         // 有失败项时不记：下次再存不会被当成「已经保存过」
         if result.complete { History.record(note.historyKey) }
-        // 详细记录：存进去的照片、作者、标题、链接、放进的相册（以后按作者重新归类用）。有存进去的就记
+        // 详细记录：存进去的照片、作者、标题、链接、放进的相册（「没放进相册的下载记录」页用）。有存进去的就记
         if !savedAssetIDs.isEmpty {
             let a = note.author
             let r = History.Record(key: note.historyKey, date: Date(), platform: note.platform, title: note.title,
