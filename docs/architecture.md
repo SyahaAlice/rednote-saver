@@ -201,7 +201,7 @@ Swift 的任务取消标志、工作目录里的 `cancel` 空文件（给 Python
 
 进度分三份：`log` 是关键节点（下载页默认显示），`details` 是完整过程（点开才显示），`latest` 是最新的一行（保存时显示在进度下面）。`say(_:detail:)` 的 `detail: true` 表示这一行只是细节。新加的进度默认算细节，只有「解析到了什么、存了什么、哪里失败」才算关键节点。
 
-`SaveService.log` 是纯文字，界面靠开头判断样式（`✅`、`❌`、`⚠️`、`失败`、`下载中`，见 `ContentView.LogRow`）；补登提示靠错误说明分类（`ErrorText.category`，在 Models.swift）：只有明确说要登录的才问要不要去登录；风控（B 站的 401 / 412 / 352、「please wait and try later」）、地区限制、要会员都换成中文说明直接报错，不劝人登录——这几种报错里也常带「Use --cookies」和 401 这样的字样，以前被误当成要登录（用户在吉隆坡下 B 站时碰到过）。风控的那一种在 yt-dlp 解析时会等 5 秒自动再试一次，只试一次。号池账号 cookie 都没过期时，补登提示会说明「cookie 还没过期」并附上原因，不说成过期。
+`SaveService.log` 是纯文字，界面靠开头判断样式（`✅`、`❌`、`⚠️`、`失败`、`下载中`，见 `ContentView.LogRow`）；补登提示靠错误说明分类（`ErrorText.category`，在 Models.swift）：只有明确说要登录的才问要不要去登录；风控（B 站的 401 / 412 / 352、「please wait and try later」）、地区限制、要会员都换成中文说明直接报错，不劝人登录——这几种报错里也常带「Use --cookies」和 401 这样的字样，以前被误当成要登录（用户在吉隆坡下 B 站时碰到过）。风控的那一种在 yt-dlp 解析时会等 5 秒自动再试一次，只试一次。下载文件时视频服务器回 403（解析已经成功）也不是登录问题，单独说明。B 站接口给每条流附了备用地址（backupUrl），yt-dlp 只用主地址；`dlcore._patch_bilibili` 把备用地址记进格式的 `_backup_urls`，`_download` 在主地址失败时按顺序换着试（用户在吉隆坡时主地址 403）。号池账号 cookie 都没过期时，补登提示会说明「cookie 还没过期」并附上原因，不说成过期。
 
 规则：自己代码里抛的错误用 `XHSError.kind` 分类，不要靠文字；改日志文字的开头前先看 `LogRow`。
 

@@ -34,6 +34,8 @@ enum ErrorText {
         case premium
         /// 网站明确说要登录
         case login
+        /// 解析成功了，下载文件时视频服务器拒绝（HTTP 403）。和账号无关，多半是所在地区 / 网络连不上那台服务器
+        case forbidden
         case other
     }
 
@@ -54,6 +56,7 @@ enum ErrorText {
                 "--cookies", "http error 401", "需要登录", "请先登录"]) {
             return .login
         }
+        if any(["unable to download video data", "http error 403"]) { return .forbidden }
         return .other
     }
 
@@ -63,6 +66,8 @@ enum ErrorText {
         case .blocked: return "\(site)暂时拦下了这次请求（风控或请求太频繁），不是登录问题。等一两分钟再点「重试」。"
         case .geo: return "\(site)说这个作品在你现在所在的地区看不了，或者已经删了。"
         case .premium: return "这个作品要会员或购买才能看完整版，账号没有权限时下载不了。"
+        case .forbidden:
+            return "\(site)的视频服务器拒绝了下载（HTTP 403），网站给的备用地址也都试过了。和登录无关，多半是现在所在地区或网络连不上这些服务器：稍后点「重试」，或换个网络再试。"
         case .login, .other: return nil
         }
     }

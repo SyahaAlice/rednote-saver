@@ -335,6 +335,49 @@ check("B 站 bilivideo.com 的地址补上 Range 头，并带着原来的 Refere
       and f2["http_headers"] == {"Referer": "https://www.bilibili.com/video/BV1", "X": "1", "Range": "bytes=0-"}, info)
 check("其它地址不加请求头", "http_headers" not in f1 and "http_headers" not in f3, info)
 
+# B 站的备用地址：接口里每条流的 backupUrl 记进格式的 _backup_urls（yt-dlp 自己不用它们）
+dlcore._patch_bilibili()
+from yt_dlp.extractor.bilibili import BiliBiliIE
+ie = BiliBiliIE(yt_dlp.YoutubeDL({"quiet": True}))
+fmts = ie.extract_formats({
+    "support_formats": [{"quality": 80, "new_description": "1080P"}],
+    "dash": {
+        "video": [{"id": 80, "baseUrl": "https://main.example/v.m4s", "backupUrl": ["https://b1.example/v.m4s"],
+                   "mimeType": "video/mp4", "codecs": "avc1.640032", "width": 1920, "height": 1080, "bandwidth": 1}],
+        "audio": [{"id": 30280, "baseUrl": "https://main.example/a.m4s", "backup_url": ["https://b1.example/a.m4s",
+                   "https://b2.example/a.m4s"], "mimeType": "audio/mp4", "codecs": "mp4a.40.2", "bandwidth": 1}],
+    },
+})
+by_url = {f["url"]: f.get("_backup_urls") for f in fmts}
+check("B 站：接口给的备用地址记进 _backup_urls",
+      by_url.get("https://main.example/v.m4s") == ["https://b1.example/v.m4s"]
+      and by_url.get("https://main.example/a.m4s") == ["https://b1.example/a.m4s", "https://b2.example/a.m4s"], fmts)
+dlcore._patch_bilibili()
+check("B 站：补丁只打一次", BiliBiliIE.extract_formats is ie.extract_formats.__func__)
+
+# 主地址下载失败时换备用地址；_backup_urls 选完格式后还在
+d = tempfile.mkdtemp()
+raw = {"id": "bk", "title": "backup", "extractor": "test", "extractor_key": "Test", "webpage_url": BASE + "x",
+       "formats": [{"format_id": "v", "url": BASE + "forbidden.mp4", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a",
+                    "_backup_urls": [BASE + "missing-too.mp4", BASE + "a.mp4"]}]}
+opts = dlcore._opts({"out_dir": d}, dlcore._Log(os.path.join(d, "bk.log")), dlcore._Cancel(None), None, d)
+chosen = dlcore._choose(raw, opts)
+check("选完格式后 _backup_urls 还在", (chosen.get("requested_formats") or [chosen])[0].get("_backup_urls"), chosen)
+try:
+    streams = dlcore._download(raw, chosen, opts)
+    ok = os.path.getsize(streams[0]["path"]) == 300_000
+except Exception as e:
+    ok, streams = False, e
+check("主地址和第一个备用地址都失败时，用第二个备用地址下到", ok, streams)
+raw["formats"][0]["_backup_urls"] = [BASE + "missing-too.mp4"]
+try:
+    dlcore._download(raw, dlcore._choose(raw, opts), opts)
+    failed = False
+except Exception:
+    failed = True
+check("备用地址也都失败时照样报错", failed)
+shutil.rmtree(d, ignore_errors=True)
+
 srv.shutdown()
 shutil.rmtree(site)
 print()

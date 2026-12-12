@@ -207,6 +207,7 @@ def _extract(url, opts):
     """只解析不下载。返回（[(原始信息, 选好格式的信息), ...]，帖子 / 合集本身的信息或 None）。
     多图 / 多视频帖子、合集里的每一项都在列表里"""
     import yt_dlp
+    _patch_bilibili()
     with yt_dlp.YoutubeDL(opts) as ydl:
         # 「原始信息」必须是解析到底、带格式列表的那一份：短链（b23.tv 等）第一层只是一个跳转，
         # 拿它去下载的话每条流都会重新解析一遍，_compat 也找不到格式、补不上请求头
@@ -234,17 +235,79 @@ def _compat(info):
     return info
 
 
+def _patch_bilibili():
+    """B 站接口给每条音视频流都附了几个备用地址（backupUrl，B 站自己的其它服务器），yt-dlp 只用主地址。
+    在中国大陆以外（用户在吉隆坡碰到过），分到的主地址有时直接回 HTTP 403，备用地址却能下。
+    这里把备用地址记在格式的 _backup_urls 里，_download 在主地址失败时按顺序换着试。
+    只是多记一份 B 站自己给的地址，不改请求、不伪造任何东西"""
+    try:
+        from yt_dlp.extractor import bilibili
+    except Exception:
+        return
+    base = getattr(bilibili, "BilibiliBaseIE", None)
+    if base is None or getattr(base, "_app_backup_urls", False) or not hasattr(base, "extract_formats"):
+        return
+    original = base.extract_formats
+
+    def extract_formats(self, play_info, *args, **kwargs):
+        formats = original(self, play_info, *args, **kwargs)
+        try:
+            dash = (play_info or {}).get("dash") or {}
+            streams = list(dash.get("video") or []) + list(dash.get("audio") or [])
+            streams += list((dash.get("dolby") or {}).get("audio") or [])
+            flac = (dash.get("flac") or {}).get("audio")
+            if isinstance(flac, dict):
+                streams.append(flac)
+            backups = {}
+            for st in streams:
+                if not isinstance(st, dict):
+                    continue
+                main = st.get("baseUrl") or st.get("base_url") or st.get("url")
+                alt = [u for u in (st.get("backupUrl") or st.get("backup_url") or []) if isinstance(u, str)]
+                if main and alt:
+                    backups[main] = alt
+            for f in formats or []:
+                if f.get("url") in backups:
+                    f["_backup_urls"] = backups[f["url"]]
+        except Exception:
+            pass  # 记不下来就算了，照常用主地址
+        return formats
+
+    base.extract_formats = extract_formats
+    base._app_backup_urls = True
+
+
 def _download(raw, chosen, opts):
-    """把选好的每条流分别下载下来（音视频分开的由 Swift 端合并）"""
+    """把选好的每条流分别下载下来（音视频分开的由 Swift 端合并）。
+    主地址下载失败、而网站给了备用地址时（B 站），换备用地址再试"""
     import yt_dlp
     parts = chosen.get("requested_formats") or [chosen]
     streams = []
+    log = opts.get("logger")
     for f in parts:
         one = dict(opts, format=f["format_id"])
-        with yt_dlp.YoutubeDL(one) as ydl:
-            res = ydl.process_ie_result(_compat(_strip(copy.deepcopy(raw))), download=True)
-            dl = (res.get("requested_downloads") or [{}])[0]
-            path = dl.get("filepath") or ydl.prepare_filename(res)
+        backups = [None] + list(f.get("_backup_urls") or [])  # None = 主地址
+        for k, alt in enumerate(backups):
+            info = _strip(copy.deepcopy(raw))
+            if alt:
+                for g in info.get("formats") or []:
+                    if g.get("format_id") == f["format_id"]:
+                        g["url"] = alt
+                if log:
+                    log.write(f"换用 B 站给的备用地址（{k} / {len(backups) - 1}）")
+            try:
+                with yt_dlp.YoutubeDL(one) as ydl:
+                    res = ydl.process_ie_result(_compat(info), download=True)
+                    dl = (res.get("requested_downloads") or [{}])[0]
+                    path = dl.get("filepath") or ydl.prepare_filename(res)
+                break
+            except yt_dlp.utils.DownloadCancelled:
+                raise
+            except Exception as e:
+                if k == len(backups) - 1:
+                    raise
+                if log:
+                    log.write(f"这个地址下载失败：{e}")
         streams.append({
             "path": path,
             "ext": f.get("ext"),
