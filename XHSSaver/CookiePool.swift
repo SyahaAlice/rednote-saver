@@ -192,6 +192,15 @@ enum CookiePool {
         return candidates(for: url, rotate: false).compactMap { $0 }.contains { health(of: $0, site: s).needsLogin }
     }
 
+    /// 这个网站在号池里有账号，而且每一个的登录 cookie 都还没过期
+    static func allHealthy(for url: URL) -> Bool {
+        let s = site(of: url.host ?? "")
+        let files = candidates(for: url, rotate: false).compactMap { $0 }
+        return !files.isEmpty && files.allSatisfy {
+            if case .ok = health(of: $0, site: s) { return true } else { return false }
+        }
+    }
+
     /// 小红书：带这个账号的 cookie 打开小红书，看网页认不认为已登录（nil = 没法判断）
     static func verifyOnline(_ file: URL) async -> Bool? {
         let config = URLSessionConfiguration.ephemeral

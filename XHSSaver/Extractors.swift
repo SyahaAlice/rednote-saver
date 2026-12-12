@@ -354,7 +354,16 @@ struct YtDlpExtractor: SiteExtractor {
             let onLog: @MainActor (String) -> Void = { SaveService.shared.say($0, detail: true) }
             let cookies = CookiePool.candidates(for: url)
             // 解析时按最高清晰度；预览页里可以改，fetch 的第二个参数就是选的清晰度
-            let r = try await YtDlp.probe(url: url, into: dir, cookies: cookies, maxHeight: 0, onLog: onLog)
+            let r: YtDlp.Info
+            do {
+                r = try await YtDlp.probe(url: url, into: dir, cookies: cookies, maxHeight: 0, onLog: onLog)
+            } catch {
+                // 网站暂时拦下了请求（B 站的风控常见）：它自己说「等一会儿再试」，那就等几秒再试一次，只试一次
+                guard !Task.isCancelled, ErrorText.category(error.localizedDescription) == .blocked else { throw error }
+                service.say("网站暂时拦下了请求，5 秒后再试一次…")
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                r = try await YtDlp.probe(url: url, into: dir, cookies: cookies, maxHeight: 0, onLog: onLog)
+            }
             let count = max(1, r.entryCount)
             if count > 1 {
                 service.say("这个链接里有 \(count) 项\(r.more ? "（已到单次上限，后面可能还有）" : "")")

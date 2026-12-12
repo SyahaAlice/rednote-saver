@@ -22,6 +22,52 @@ struct XHSError: LocalizedError {
     static let cancelled = XHSError("已取消", kind: .cancelled)
 }
 
+/// yt-dlp、gallery-dl 的报错是英文的，而且「要登录」「被风控拦了」「地区限制」常常都带着
+/// 「Use --cookies…」这类提示或 401 这样的数字，不能看到就当成要登录。这里按说明文字分一下类
+enum ErrorText {
+    enum Category {
+        /// 网站暂时拦下了请求（风控、请求太频繁），等一会儿再试就行，和登录无关
+        case blocked
+        /// 地区限制，或者作品已经删了
+        case geo
+        /// 要会员 / 购买才能看
+        case premium
+        /// 网站明确说要登录
+        case login
+        case other
+    }
+
+    static func category(_ text: String) -> Category {
+        let s = text.lowercased()
+        func any(_ keys: [String]) -> Bool { keys.contains { s.contains($0) } }
+        // 顺序有讲究：风控的报错里也可能有 401，会员的报错里也有「--cookies」提示
+        if any(["please wait and try later", "blocked by server", "rejected by server", "http error 412",
+                "precondition failed", "(352)", "too many requests", "http error 429", "rate limit", "风控"]) {
+            return .blocked
+        }
+        if any(["geo-restrict", "geo restrict", "not available from your location", "not available in your country",
+                "所在地区", "may be deleted"]) {
+            return .geo
+        }
+        if any(["premium member", "premium members", "purchase", "大会员"]) { return .premium }
+        if any(["only available for registered users", "login required", "log in", "sign in", "logged in",
+                "--cookies", "http error 401", "需要登录", "请先登录"]) {
+            return .login
+        }
+        return .other
+    }
+
+    /// 不是登录问题的几类，换成一句中文说明；其它的原样返回 nil
+    static func explain(_ text: String, site: String) -> String? {
+        switch category(text) {
+        case .blocked: return "\(site)暂时拦下了这次请求（风控或请求太频繁），不是登录问题。等一两分钟再点「重试」。"
+        case .geo: return "\(site)说这个作品在你现在所在的地区看不了，或者已经删了。"
+        case .premium: return "这个作品要会员或购买才能看完整版，账号没有权限时下载不了。"
+        case .login, .other: return nil
+        }
+    }
+}
+
 /// 预览页里视频清晰度的一档。height 是交回来的代号：0 = 首选（最高 / 原片），其它是画面高度
 struct VideoQuality: Hashable {
     var height: Int

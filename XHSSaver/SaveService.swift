@@ -314,9 +314,8 @@ final class SaveService: ObservableObject {
             if e.kind == .needsLogin { return true }
             if e.kind == .cancelled { return false }
         }
-        let s = error.localizedDescription.lowercased()
-        return ["login", "log in", "sign in", "cookie", "403", "401", "登录", "验证", "需要登录", "logged in"]
-            .contains { s.contains($0) }
+        // 只认明确说要登录的；风控（B 站的 401 / 412 / 352）、地区限制、要会员都不算，见 ErrorText
+        return ErrorText.category(error.localizedDescription) == .login
     }
 
     /// 内置浏览器读取页要显示在界面上，后台运行时做不了
@@ -464,13 +463,27 @@ final class SaveService: ObservableObject {
                 let site = CookiePool.site(of: url.host ?? "")
                 // 只有「看起来是登录问题」或「这个网站的号池账号已失效 / 未激活」时才提示去登录；
                 // 地区限制、作品被删之类的失败直接报错
+                let raw = error.localizedDescription
+                // 风控、地区限制、要会员：和登录无关，换成中文说明直接报错，不劝人去登录
+                if let text = ErrorText.explain(raw, site: site) {
+                    say("原始报错：" + raw, detail: true)
+                    throw XHSError(text)
+                }
                 let auth = looksLikeAuth(error)
                 let badPool = CookiePool.hasProblem(for: url)
                 guard auth || badPool else { throw error }
-                say("失败：" + error.localizedDescription)
-                let reason = badPool ? "号池里\(site)的 cookie 已失效或未激活。" : "看起来需要登录。"
+                say("失败：" + raw)
+                let reason: String
+                if badPool {
+                    reason = "号池里\(site)的 cookie 已失效或未激活。"
+                } else if CookiePool.allHealthy(for: url) {
+                    // cookie 没过期，网站却说要登录：可能是在别处被登出了，也可能是作品本身的权限。说清楚，不说成「过期了」
+                    reason = "\(site)说要登录才能下载，但号池里的\(site)账号 cookie 还没过期（可能在别处被登出了）。"
+                } else {
+                    reason = "\(site)说要登录才能下载。"
+                }
                 guard await ask("\(site) 没有保存成功",
-                                reason + "登录在「设置 → 账号」里进行。现在过去登录吗？登录后回到「下载」再保存一次。",
+                                reason + "原因：" + String(raw.prefix(160)) + "\n\n要去「设置 → 账号」重新登录吗？登录后回到「下载」再保存一次。",
                                 options: ["去设置登录"], cancel: "不用了") != nil else { throw error }
                 try checkCancelled()
                 loginRequest = url
