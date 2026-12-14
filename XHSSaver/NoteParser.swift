@@ -15,10 +15,15 @@ enum NoteParser {
         "Sec-Fetch-Mode": "navigate",
     ]
 
-    static let origImageBase = "https://sns-img-bd.xhscdn.com/"
+    /// 原图 / 原片的服务器。几个服务器给的是同一个文件（大小一模一样，2026-12 核对过），只是 CDN 不同：
+    /// bd 是小红书自己的，其余走 Akamai。有的地区连不上某一个，就按顺序换下一个，清晰度不变
+    static let origImageHosts = ["sns-img-bd.xhscdn.com", "sns-img-hw.xhscdn.com", "sns-img-al.xhscdn.com", "sns-img-qc.xhscdn.com"]
+    static let origVideoHosts = ["sns-video-bd.xhscdn.com", "sns-video-hw.xhscdn.com", "sns-video-al.xhscdn.com", "sns-video-qc.xhscdn.com"]
+    static func originals(_ hosts: [String], _ path: String) -> [URL] {
+        path.isEmpty ? [] : hosts.compactMap { URL(string: "https://\($0)/" + path) }
+    }
     /// 小红书图片服务器的格式转换（原图转 JPEG / PNG，分辨率不变；借鉴自 XHS-Downloader）
     static let convertBase = "https://ci.xiaohongshu.com/"
-    static let origVideoBase = "https://sns-video-bd.xhscdn.com/"
 
     // MARK: - 链接处理
 
@@ -172,7 +177,7 @@ enum NoteParser {
 
     /// 照片合成的幻灯片视频。不能只看原片地址：地址的写法各地存储不一样（slides_simulate_post/…、
     /// oss-sg/slides_simulate_post/…，还会有别的），已经因为这个漏认过两回。几个标记有一个对上就算：
-    /// - 视频的业务类型是 407（普通视频是 110 之类），封面帧的路径也是 frame/407/…
+    /// - 视频的业务类型是 407（普通视频是 110 之类），封面帧的路径也是 frame/407/… 或 frame/51/407/…
     /// - 原片地址里有 slides_simulate
     /// - imageList 里有两张以上照片（普通视频笔记只有一张封面）
     static func isSlideshow(_ video: [String: Any], photoCount: Int) -> Bool {
@@ -183,7 +188,9 @@ enum NoteParser {
         let biz = ((video["media"] as? [String: Any])?["video"] as? [String: Any])?["bizName"]
         if (biz as? NSNumber)?.intValue == 407 || (biz as? String) == "407" { return true }
         let image = video["image"] as? [String: Any] ?? [:]
-        return ["thumbnailFileid", "firstFrameFileid"].contains { (image[$0] as? String ?? "").hasPrefix("frame/407/") }
+        return ["thumbnailFileid", "firstFrameFileid"].contains {
+            (image[$0] as? String ?? "").range(of: #"^frame/(\d+/)?407/"#, options: .regularExpression) != nil
+        }
     }
 
     /// 照片在图片服务器上的标识。一般在 fileId 里；有的地区 fileId 是空的，就从网页图地址里取：
@@ -218,11 +225,8 @@ enum NoteParser {
 
         if type == "video" && !slideshow {
             let video = videoInfo
-            var original: [URL] = []
-            if let key = (video["consumer"] as? [String: Any])?["originVideoKey"] as? String, !key.isEmpty,
-               let u = URL(string: origVideoBase + key) {
-                original.append(u)  // 原片（游客能拿到的 H.264 原视频）
-            }
+            // 原片（游客能拿到的 H.264 原视频），几个服务器按顺序试
+            let original = originals(origVideoHosts, (video["consumer"] as? [String: Any])?["originVideoKey"] as? String ?? "")
             let streams = ((video["media"] as? [String: Any])?["stream"] as? [String: Any]) ?? [:]
             let all = streams.values.compactMap { $0 as? [[String: Any]] }.flatMap { $0 }
             let h264 = all.filter { ($0["videoCodec"] as? String ?? "").hasPrefix("h264") }
@@ -275,14 +279,14 @@ enum NoteParser {
             let format = Prefs.imageFormat
             for img in note["imageList"] as? [[String: Any]] ?? [] {
                 let fid = fileID(img) ?? ""
-                let heic = fid.isEmpty ? nil : URL(string: origImageBase + fid)              // 原图，通常是 HEIC
+                let heic = originals(origImageHosts, fid)                                    // 原图，通常是 HEIC
                 let jpeg = fid.isEmpty ? nil : URL(string: convertBase + fid + "?imageView2/2/format/jpeg")
                 let png = fid.isEmpty ? nil : URL(string: convertBase + fid + "?imageView2/2/format/png")
                 let web = https(img["urlDefault"] as? String)                                // 网页压缩图，最后的退路
                 let original: [URL], fallback: [URL]
                 switch format {
-                case .heic: (original, fallback) = ([heic].compactMap { $0 }, [jpeg, web].compactMap { $0 })
-                case .jpeg: (original, fallback) = ([jpeg].compactMap { $0 }, [heic, web].compactMap { $0 })
+                case .heic: (original, fallback) = (heic, [jpeg, web].compactMap { $0 })
+                case .jpeg: (original, fallback) = ([jpeg].compactMap { $0 }, heic + [web].compactMap { $0 })
                 case .png: (original, fallback) = ([png].compactMap { $0 }, [jpeg, web].compactMap { $0 })
                 }
                 var item = NoteMedia(kind: .image, original: original, fallback: fallback)
@@ -307,6 +311,13 @@ enum NoteParser {
         var parsed = ParsedNote(platform: "小红书", id: noteID, title: title, items: items,
                                 author: author, published: published)
         parsed.qualities = qualities
+        if type == "video" {
+            let key = (videoInfo["consumer"] as? [String: Any])?["originVideoKey"] as? String ?? ""
+            let biz = ((videoInfo["media"] as? [String: Any])?["video"] as? [String: Any])?["bizName"].map { "\($0)" } ?? "无"
+            let keyDir = key.split(separator: "/").dropLast().joined(separator: "/")
+            parsed.diagnosis = "笔记类型 video，原片地址目录「\(keyDir.isEmpty ? "无" : keyDir)」，业务类型 \(biz)，"
+                + "照片 \(photos.count) 张 → " + (slideshow ? "按照片合成的幻灯片处理，存照片" : "按视频处理")
+        }
         return parsed
     }
 }

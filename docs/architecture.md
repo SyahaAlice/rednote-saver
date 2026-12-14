@@ -33,7 +33,7 @@
 | 文件 | 作用 |
 |---|---|
 | `Extractors.swift` | 解析器列表和选择顺序；每个网站怎么组合 yt-dlp 和内置浏览器 |
-| `NoteParser.swift` | 小红书：短链、笔记网页、`__INITIAL_STATE__`。类型是「视频」、其实是照片自动合成的幻灯片的（`isSlideshow`：视频业务类型 407 或封面帧 `frame/407/…`、原片地址里有 `slides_simulate`、`imageList` 里两张以上照片，有一个对上就算；不只看地址，各地存储的地址写法不一样）：按 `imageList` 里的照片存，不存合成的视频。照片的 `fileId` 是空的就从网页图地址里取（`fileID`） |
+| `NoteParser.swift` | 小红书：短链、笔记网页、`__INITIAL_STATE__`。类型是「视频」、其实是照片自动合成的幻灯片的（`isSlideshow`：视频业务类型 407 或封面帧 `frame/407/…`、原片地址里有 `slides_simulate`、`imageList` 里两张以上照片，有一个对上就算；不只看地址，各地存储的地址写法不一样）：按 `imageList` 里的照片存，不存合成的视频。照片的 `fileId` 是空的就从网页图地址里取（`fileID`）。原图、原片的地址按 bd、hw、al、qc 四个服务器依次试（`origImageHosts`、`origVideoHosts`，同一个文件、不同 CDN），都失败才问要不要改用替代版本，「过程」里列出每个服务器的失败原因。解析视频笔记时在「过程」里记一行看到的类型、原片地址目录、业务类型和照片数，方便查认错的情况 |
 | `History.swift` | 下载记录：`history.json`（作品 → 最后保存时间，提醒「保存过」用）和 `history-records.jsonl`（每次保存一行：照片标识、作者、标题、链接、相册）；「没放进相册的下载记录」页（只列还不在任何相册里的照片，放好后追加一行记下相册） |
 | `ImageNotes.swift` | 小红书原图里自带的说明（EXIF ImageDescription / IPTC Caption / XMP dc:description，内容是它内部的 JSON）：保存前去掉，只改元数据不重新压缩 |
 | `Douyin.swift` | 抖音：解析 + 它自己的内置浏览器读取（最早写的一套）。作品数据里的作者只有数字 uid、没有抖音号：拿到作品后立刻在后台用同一个账号打开作者主页读「抖音号」（`DouyinNumberReader`），不挡预览，放相册之前才用（`ParsedNote.refineAuthor`）；读到的按 sec_uid 记在本机，读不到才退回 uid |
@@ -131,7 +131,7 @@ idle ──save(text:)──▶ parsing ──▶ downloading ──▶ saving(i
 
 ### 2. 等用户回答（隐式）
 
-`SaveService` 里五个可空变量各对应一种界面：`prompt`（弹窗）、`previewRequest`（预览）、`albumRequest`（选相册）、`capture`（抖音浏览器）、`webCapture`（通用浏览器）；前三个各配一个 continuation。
+`SaveService` 里五个可空变量各对应一种界面：`prompt`（弹窗）、`previewRequest`（预览）、`albumRequest`（选相册）、`capture`（抖音浏览器）、`webCapture`（通用浏览器）；前三个各配一个 continuation。连着两个提问时，后一个要等前一个收起（约 0.8 秒，`promptClosedAt`）再弹，否则系统会吞掉后一个，界面上没有弹窗、流程却停在 `waiting-user`；弹窗收起时也只回答当时显示的那一个（按 `ChoicePrompt.id` 对），旧的收起得晚不会把新的当成「跳过」。
 
 登录页不在这里：登录和 cookie 相关的界面都在设置页。保存失败需要登录时，流程**结束**（不等待），同时设置 `loginRequest` 和 `selectedTab`，由 `SettingsView.openRequestedLogin` 打开登录页；用户登录后自己再保存一次。
 

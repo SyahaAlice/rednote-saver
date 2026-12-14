@@ -177,6 +177,9 @@ final class SaveService: ObservableObject {
     @Published var webCapture: WebCapture?
 
     private var promptContinuation: CheckedContinuation<Int?, Never>?
+    /// 上一个提问被回答（收起）的时间。下一个提问要等它收完再弹，否则系统会吞掉新的那个，
+    /// 界面上什么都没有、流程却一直停在「等待确认」
+    private var promptClosedAt: Date?
     private var albumContinuation: CheckedContinuation<AlbumDecision, Never>?
     private var previewContinuation: CheckedContinuation<PreviewChoice?, Never>?
     /// 这次要下载的直链（解析完就有；预览页里改了勾选或清晰度后会更新）
@@ -250,6 +253,11 @@ final class SaveService: ObservableObject {
             say("后台运行，问不了「\(title)」，按\(cancel)处理")
             return nil
         }
+        if let closed = promptClosedAt {
+            let wait = 0.8 - Date().timeIntervalSince(closed)
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            if Task.isCancelled { return nil }
+        }
         return await waiting {
             await withCheckedContinuation { (c: CheckedContinuation<Int?, Never>) in
                 promptContinuation = c
@@ -273,6 +281,7 @@ final class SaveService: ObservableObject {
     }
 
     func answer(_ index: Int?) {
+        if prompt != nil { promptClosedAt = Date() }
         prompt = nil
         promptContinuation?.resume(returning: index)
         promptContinuation = nil

@@ -32,7 +32,9 @@ struct XHSExtractor: SiteExtractor {
         for ck in CookiePool.candidates(for: url) {
             service.say("使用账号：\(ck?.lastPathComponent ?? "无（游客）")", detail: true)
             do {
-                return try await NoteParser.parse(url: url, cookieFile: ck)
+                let note = try await NoteParser.parse(url: url, cookieFile: ck)
+                if !note.diagnosis.isEmpty { service.say(note.diagnosis, detail: true) }
+                return note
             } catch {
                 lastError = error
                 service.say("失败：\(error.localizedDescription)", detail: true)

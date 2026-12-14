@@ -26,15 +26,19 @@ enum Downloader {
     static func download(_ urls: [URL], to dir: URL, name: String,
                          referer: String = "https://www.xiaohongshu.com/",
                          progress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> URL {
-        var lastError: Error = XHSError("没有可用的下载地址")
+        guard !urls.isEmpty else { throw XHSError("没有可用的下载地址") }
+        var errors: [Error] = []
         for url in urls {
             do {
                 return try await download(url, to: dir, name: name, referer: referer, progress: progress)
             } catch {
-                lastError = error
+                if Task.isCancelled { throw error }
+                errors.append(error)
             }
         }
-        throw lastError
+        // 只有一个地址就原样报；几个地址都失败，每个服务器的原因都列出来（查问题时要看是哪一步）
+        if errors.count == 1 { throw errors[0] }
+        throw XHSError(zip(urls, errors).map { "\($0.host ?? "?")：\($1.localizedDescription)" }.joined(separator: "；"))
     }
 
     static func download(_ url: URL, to dir: URL, name: String,

@@ -12,8 +12,9 @@ import urllib.request
 UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 "
       "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
 XHS_HOSTS = ("xhslink.com", "xhslink.cn", "rednote.com", "xiaohongshu.com")
-ORIG_IMG = "https://sns-img-bd.xhscdn.com/"
-ORIG_VIDEO = "https://sns-video-bd.xhscdn.com/"
+# 同一个文件的几个服务器（与 NoteParser.origImageHosts / origVideoHosts 相同），按顺序试
+ORIG_IMG = ["https://sns-img-%s.xhscdn.com/" % h for h in ("bd", "hw", "al", "qc")]
+ORIG_VIDEO = ["https://sns-video-%s.xhscdn.com/" % h for h in ("bd", "hw", "al", "qc")]
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -110,7 +111,7 @@ def is_slideshow(video, photo_count):
     if str(((video.get("media") or {}).get("video") or {}).get("bizName")) == "407":
         return True
     image = video.get("image") or {}
-    return any((image.get(k) or "").startswith("frame/407/") for k in ("thumbnailFileid", "firstFrameFileid"))
+    return any(re.match(r"frame/(\d+/)?407/", image.get(k) or "") for k in ("thumbnailFileid", "firstFrameFileid"))
 
 
 def file_id(img):
@@ -140,11 +141,11 @@ def parse_html(html, note_id):
         streams = [s for lst in ((v.get("media") or {}).get("stream") or {}).values() for s in lst]
         h264 = [s for s in streams if s.get("masterUrl") and (s.get("videoCodec") or "").startswith("h264")]
         fallback = [https(s["masterUrl"]) for s in (h264 or streams) if s.get("masterUrl")]
-        items.append({"kind": "video", "urls": ([ORIG_VIDEO + key] if key else []) + fallback})
+        items.append({"kind": "video", "urls": ([b + key for b in ORIG_VIDEO] if key else []) + fallback})
     else:
         for img in note.get("imageList") or []:
             fid = file_id(img)
-            urls = ([ORIG_IMG + fid] if fid else []) + [https(img.get("urlDefault"))]
+            urls = ([b + fid for b in ORIG_IMG] if fid else []) + [https(img.get("urlDefault"))]
             item = {"kind": "image", "urls": [u for u in urls if u]}
             if img.get("livePhoto"):
                 h = ((img.get("stream") or {}).get("h264") or [])

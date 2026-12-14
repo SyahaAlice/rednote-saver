@@ -146,6 +146,8 @@ struct ParsedNote {
     var published: Date?
     /// 下载时带的 Referer
     var referer: String = "https://www.xiaohongshu.com/"
+    /// 解析器看到的、方便查问题的情况（只进「过程」）
+    var diagnosis: String = ""
     /// 解析器自己建的临时目录（yt-dlp 下载的文件在这里），保存完删除
     var workDir: URL?
     /// 还没下载的作品（yt-dlp）：解析时只拿到标题、作者等信息，

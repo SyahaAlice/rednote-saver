@@ -30,9 +30,12 @@ struct ContentView: View {
                 .tag(SaveService.settingsTab)
         }
         // 提问从底部弹出（不用屏幕中间的弹窗）：按钮在拇指够得到的地方
+        // 收起时只回答当时显示的那一个：旧的提问收起得晚，不能把紧接着的新提问当成「跳过」
         .confirmationDialog(service.prompt?.title ?? "", isPresented: Binding(
             get: { service.prompt != nil },
-            set: { if !$0, service.prompt != nil { service.answer(nil) } }
+            set: { [shown = service.prompt?.id] presented in
+                if !presented, let shown, service.prompt?.id == shown { service.answer(nil) }
+            }
         ), titleVisibility: .visible, presenting: service.prompt) { p in
             ForEach(Array(p.options.enumerated()), id: \.offset) { i, label in
                 Button(label) { service.answer(i) }
