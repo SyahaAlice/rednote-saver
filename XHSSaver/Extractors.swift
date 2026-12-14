@@ -29,16 +29,28 @@ struct XHSExtractor: SiteExtractor {
     func extract(_ url: URL, service: SaveService) async throws -> ParsedNote {
         service.say("解析小红书链接…")
         var lastError: Error = XHSError("解析失败")
+        // 有的地区、有的账号读到的视频笔记数据里没有原片地址（只有转码的各档）：
+        // 先留着，换下一个账号再读一遍，都没有才用它（保存时会问要不要改存较低清晰度）
+        var withoutOriginal: ParsedNote?
         for ck in CookiePool.candidates(for: url) {
             service.say("使用账号：\(ck?.lastPathComponent ?? "无（游客）")", detail: true)
             do {
                 let note = try await NoteParser.parse(url: url, cookieFile: ck)
                 if !note.diagnosis.isEmpty { service.say(note.diagnosis, detail: true) }
+                if note.items.contains(where: { $0.kind == .video && $0.original.isEmpty }) {
+                    service.say("这次读到的数据里没有原片地址，换下一个账号再读", detail: true)
+                    if withoutOriginal == nil { withoutOriginal = note }
+                    continue
+                }
                 return note
             } catch {
                 lastError = error
                 service.say("失败：\(error.localizedDescription)", detail: true)
             }
+        }
+        if let note = withoutOriginal {
+            service.say("几个账号读到的数据里都没有原片地址")
+            return note
         }
         throw lastError
     }

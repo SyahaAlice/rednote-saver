@@ -315,7 +315,8 @@ enum NoteParser {
             let key = (videoInfo["consumer"] as? [String: Any])?["originVideoKey"] as? String ?? ""
             let biz = ((videoInfo["media"] as? [String: Any])?["video"] as? [String: Any])?["bizName"].map { "\($0)" } ?? "无"
             let keyDir = key.split(separator: "/").dropLast().joined(separator: "/")
-            parsed.diagnosis = "笔记类型 video，原片地址目录「\(keyDir.isEmpty ? "无" : keyDir)」，业务类型 \(biz)，"
+            let keyText = key.isEmpty ? "数据里没有原片地址" : keyDir.isEmpty ? "有原片地址" : "有原片地址（目录 \(keyDir)）"
+            parsed.diagnosis = "笔记类型 video，\(keyText)，业务类型 \(biz)，"
                 + "照片 \(photos.count) 张 → " + (slideshow ? "按照片合成的幻灯片处理，存照片" : "按视频处理")
         }
         return parsed
