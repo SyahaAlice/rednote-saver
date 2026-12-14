@@ -33,7 +33,7 @@
 | 文件 | 作用 |
 |---|---|
 | `Extractors.swift` | 解析器列表和选择顺序；每个网站怎么组合 yt-dlp 和内置浏览器 |
-| `NoteParser.swift` | 小红书：短链、笔记网页、`__INITIAL_STATE__`。类型是「视频」但原片地址里有 `slides_simulate` 的（海外存储前面还带地区，如 `oss-sg/`），是照片自动合成的幻灯片：按 `imageList` 里的照片存，不存合成的视频 |
+| `NoteParser.swift` | 小红书：短链、笔记网页、`__INITIAL_STATE__`。类型是「视频」、其实是照片自动合成的幻灯片的（`isSlideshow`：视频业务类型 407 或封面帧 `frame/407/…`、原片地址里有 `slides_simulate`、`imageList` 里两张以上照片，有一个对上就算；不只看地址，各地存储的地址写法不一样）：按 `imageList` 里的照片存，不存合成的视频。照片的 `fileId` 是空的就从网页图地址里取（`fileID`） |
 | `History.swift` | 下载记录：`history.json`（作品 → 最后保存时间，提醒「保存过」用）和 `history-records.jsonl`（每次保存一行：照片标识、作者、标题、链接、相册）；「没放进相册的下载记录」页（只列还不在任何相册里的照片，放好后追加一行记下相册） |
 | `ImageNotes.swift` | 小红书原图里自带的说明（EXIF ImageDescription / IPTC Caption / XMP dc:description，内容是它内部的 JSON）：保存前去掉，只改元数据不重新压缩 |
 | `Douyin.swift` | 抖音：解析 + 它自己的内置浏览器读取（最早写的一套）。作品数据里的作者只有数字 uid、没有抖音号：拿到作品后立刻在后台用同一个账号打开作者主页读「抖音号」（`DouyinNumberReader`），不挡预览，放相册之前才用（`ParsedNote.refineAuthor`）；读到的按 sec_uid 记在本机，读不到才退回 uid |

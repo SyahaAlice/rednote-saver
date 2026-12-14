@@ -98,17 +98,43 @@ def parse(text):
     return parse_html(html, note_id)
 
 
+def is_slideshow(video, photo_count):
+    """照片合成的幻灯片视频（与 NoteParser.isSlideshow 相同）：不能只看原片地址，各地写法不一样。
+    业务类型 407 / 封面帧 frame/407/…、地址里有 slides_simulate、两张以上照片，有一个对上就算"""
+    if photo_count == 0:
+        return False
+    if photo_count >= 2:
+        return True
+    if "slides_simulate" in ((video.get("consumer") or {}).get("originVideoKey") or ""):
+        return True
+    if str(((video.get("media") or {}).get("video") or {}).get("bizName")) == "407":
+        return True
+    image = video.get("image") or {}
+    return any((image.get(k) or "").startswith("frame/407/") for k in ("thumbnailFileid", "firstFrameFileid"))
+
+
+def file_id(img):
+    """照片标识：fileId，空的就从网页图地址里取（http://域名/时间/校验串/<标识>!nd_dft_…）"""
+    if img.get("fileId"):
+        return img["fileId"]
+    for k in ("urlDefault", "urlPre", "url"):
+        parts = urllib.parse.urlparse(img.get(k) or "").path.split("/")[1:]
+        if len(parts) >= 3 and parts[0].isdigit():
+            fid = "/".join(parts[2:]).split("!")[0]
+            if fid:
+                return fid
+    return None
+
+
 def parse_html(html, note_id):
     note = ((initial_state(html).get("note") or {}).get("noteDetailMap") or {}).get(note_id, {}).get("note")
     if not note:
         raise RuntimeError("页面里没有这篇笔记的数据")
     items = []
-    # 类型是「视频」但原片地址里有 slides_simulate 的，是照片自动合成的幻灯片：按照片存
-    # （海外存储的前面还有地区，如 oss-sg/slides_simulate_post/…）
+    # 类型是「视频」其实是照片自动合成的幻灯片：按照片存（判断见 is_slideshow）
     v = note.get("video") or {}
-    origin_key = (v.get("consumer") or {}).get("originVideoKey") or ""
-    photos = [im for im in note.get("imageList") or [] if im.get("fileId")]
-    slideshow = "slides_simulate" in origin_key and bool(photos)
+    photos = [im for im in note.get("imageList") or [] if file_id(im)]
+    slideshow = note.get("type") == "video" and is_slideshow(v, len(photos))
     if note.get("type") == "video" and not slideshow:
         key = (v.get("consumer") or {}).get("originVideoKey")
         streams = [s for lst in ((v.get("media") or {}).get("stream") or {}).values() for s in lst]
@@ -117,7 +143,7 @@ def parse_html(html, note_id):
         items.append({"kind": "video", "urls": ([ORIG_VIDEO + key] if key else []) + fallback})
     else:
         for img in note.get("imageList") or []:
-            fid = img.get("fileId")
+            fid = file_id(img)
             urls = ([ORIG_IMG + fid] if fid else []) + [https(img.get("urlDefault"))]
             item = {"kind": "image", "urls": [u for u in urls if u]}
             if img.get("livePhoto"):

@@ -170,6 +170,36 @@ enum NoteParser {
         return URL(string: s)
     }
 
+    /// 照片合成的幻灯片视频。不能只看原片地址：地址的写法各地存储不一样（slides_simulate_post/…、
+    /// oss-sg/slides_simulate_post/…，还会有别的），已经因为这个漏认过两回。几个标记有一个对上就算：
+    /// - 视频的业务类型是 407（普通视频是 110 之类），封面帧的路径也是 frame/407/…
+    /// - 原片地址里有 slides_simulate
+    /// - imageList 里有两张以上照片（普通视频笔记只有一张封面）
+    static func isSlideshow(_ video: [String: Any], photoCount: Int) -> Bool {
+        guard photoCount > 0 else { return false }
+        if photoCount >= 2 { return true }
+        let key = (video["consumer"] as? [String: Any])?["originVideoKey"] as? String ?? ""
+        if key.contains("slides_simulate") { return true }
+        let biz = ((video["media"] as? [String: Any])?["video"] as? [String: Any])?["bizName"]
+        if (biz as? NSNumber)?.intValue == 407 || (biz as? String) == "407" { return true }
+        let image = video["image"] as? [String: Any] ?? [:]
+        return ["thumbnailFileid", "firstFrameFileid"].contains { (image[$0] as? String ?? "").hasPrefix("frame/407/") }
+    }
+
+    /// 照片在图片服务器上的标识。一般在 fileId 里；有的地区 fileId 是空的，就从网页图地址里取：
+    /// http://域名/时间/校验串/notes_pre_post/1040g…!nd_dft_… → notes_pre_post/1040g…
+    static func fileID(_ img: [String: Any]) -> String? {
+        if let fid = img["fileId"] as? String, !fid.isEmpty { return fid }
+        for key in ["urlDefault", "urlPre", "url"] {
+            guard let s = img[key] as? String, let u = URL(string: s) else { continue }
+            let parts = u.path.split(separator: "/").map(String.init)
+            guard parts.count >= 3, parts[0].allSatisfy(\.isNumber) else { continue }
+            let id = parts.dropFirst(2).joined(separator: "/").components(separatedBy: "!")[0]
+            if !id.isEmpty { return id }
+        }
+        return nil
+    }
+
     static func parse(html: String, noteID: String) throws -> ParsedNote {
         let state = try initialState(html)
         let map = (state["note"] as? [String: Any])?["noteDetailMap"] as? [String: Any]
@@ -180,13 +210,11 @@ enum NoteParser {
         var items: [NoteMedia] = []
         var qualities: [VideoQuality] = []
 
-        // 有一种笔记登记的类型是「视频」，其实是照片：小红书把几张照片自动合成了一段幻灯片视频
-        // （原片地址里有 slides_simulate；海外存储的前面还有一段地区，如 oss-sg/slides_simulate_post/…），
+        // 有一种笔记登记的类型是「视频」，其实是照片：小红书把几张照片自动合成了一段幻灯片视频，
         // 照片本身还在 imageList 里。这种按照片存，不存那段合成的视频
         let videoInfo = note["video"] as? [String: Any] ?? [:]
-        let originKey = (videoInfo["consumer"] as? [String: Any])?["originVideoKey"] as? String ?? ""
-        let photos = (note["imageList"] as? [[String: Any]] ?? []).filter { !($0["fileId"] as? String ?? "").isEmpty }
-        let slideshow = originKey.contains("slides_simulate") && !photos.isEmpty
+        let photos = (note["imageList"] as? [[String: Any]] ?? []).filter { fileID($0) != nil }
+        let slideshow = type == "video" && isSlideshow(videoInfo, photoCount: photos.count)
 
         if type == "video" && !slideshow {
             let video = videoInfo
@@ -246,7 +274,7 @@ enum NoteParser {
         } else {
             let format = Prefs.imageFormat
             for img in note["imageList"] as? [[String: Any]] ?? [] {
-                let fid = img["fileId"] as? String ?? ""
+                let fid = fileID(img) ?? ""
                 let heic = fid.isEmpty ? nil : URL(string: origImageBase + fid)              // 原图，通常是 HEIC
                 let jpeg = fid.isEmpty ? nil : URL(string: convertBase + fid + "?imageView2/2/format/jpeg")
                 let png = fid.isEmpty ? nil : URL(string: convertBase + fid + "?imageView2/2/format/png")
