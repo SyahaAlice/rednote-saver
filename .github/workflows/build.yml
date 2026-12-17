@@ -21,7 +21,9 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15
+    # 2026-11 起 GitHub 的 macOS arm64 编译机经常排不上（排十几分钟后被取消，一步都不跑），
+    # 先用 Intel 的；arm64 恢复后可以改回 macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
