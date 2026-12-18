@@ -482,8 +482,12 @@ final class SaveService: ObservableObject {
                 let badPool = CookiePool.hasProblem(for: url)
                 guard auth || badPool else { throw error }
                 say("失败：" + raw)
+                // 解析器自己已经说清为什么要登录（比如号池里只有另一个站的小红书账号）：原话照用，不再套「cookie 没过期」之类的推测
+                let explained = (error as? XHSError)?.kind == .needsLogin
                 let reason: String
-                if badPool {
+                if explained {
+                    reason = ""
+                } else if badPool {
                     reason = "号池里\(site)的 cookie 已失效或未激活。"
                 } else if CookiePool.allHealthy(for: url) {
                     // cookie 没过期，网站却说要登录：可能是在别处被登出了，也可能是作品本身的权限。说清楚，不说成「过期了」
@@ -492,7 +496,8 @@ final class SaveService: ObservableObject {
                     reason = "\(site)说要登录才能下载。"
                 }
                 guard await ask("\(site) 没有保存成功",
-                                reason + "原因：" + String(raw.prefix(160)) + "\n\n要去「设置 → 账号」重新登录吗？登录后回到「下载」再保存一次。",
+                                (explained ? raw : reason + "原因：" + String(raw.prefix(160)))
+                                    + "\n\n要去「设置 → 账号」重新登录吗？登录后回到「下载」再保存一次。",
                                 options: ["去设置登录"], cancel: "不用了") != nil else { throw error }
                 try checkCancelled()
                 loginRequest = url

@@ -32,10 +32,31 @@ struct XHSExtractor: SiteExtractor {
         // 有的地区、有的账号读到的视频笔记数据里没有原片地址（只有转码的各档）：
         // 先留着，换下一个账号再读一遍，都没有才用它（保存时会问要不要改存较低清晰度）
         var withoutOriginal: ParsedNote?
+        // 这里打开小红书会落在哪个站（游客那一次就知道了）：国内站只能用国内站登录的账号，rednote 只能用 rednote 的，
+        // 另一个站的账号 cookie 根本带不上，试了也等于游客，直接跳过
+        var region: String?
+        var skipped = 0, triedAccount = false
         for ck in CookiePool.candidates(for: url) {
+            if let ck, let region {
+                let homes = CookiePool.xhsHomes(of: ck)
+                if !homes.isEmpty, !homes.contains(region) {
+                    skipped += 1
+                    service.say("跳过账号 \(ck.lastPathComponent)：它是在\(CookiePool.xhsName(homes.first!))登录的，"
+                                + "这里打开的是\(CookiePool.xhsName(region))，登录 cookie 带不上", detail: true)
+                    continue
+                }
+            }
+            if ck != nil { triedAccount = true }
             service.say("使用账号：\(ck?.lastPathComponent ?? "无（游客）")", detail: true)
+            let landed = Box<URL>()
+            defer {
+                if region == nil, let r = CookiePool.xhsFlavor(host: landed.value?.host ?? "") {
+                    region = r
+                    service.say("这里打开小红书落在：\(CookiePool.xhsName(r))", detail: true)
+                }
+            }
             do {
-                let note = try await NoteParser.parse(url: url, cookieFile: ck)
+                let note = try await NoteParser.parse(url: url, cookieFile: ck, landed: landed)
                 if !note.diagnosis.isEmpty { service.say(note.diagnosis, detail: true) }
                 if note.items.contains(where: { $0.kind == .video && $0.original.isEmpty }) {
                     service.say("这次读到的数据里没有原片地址，换下一个账号再读", detail: true)
@@ -51,6 +72,13 @@ struct XHSExtractor: SiteExtractor {
         if let note = withoutOriginal {
             service.say("几个账号读到的数据里都没有原片地址")
             return note
+        }
+        if !triedAccount, skipped > 0, let region {
+            let other = region == "rednote.com" ? "xiaohongshu.com" : "rednote.com"
+            throw XHSError("游客打不开这篇笔记，号池里也没有能在这里用的账号：这里打开的是\(CookiePool.xhsName(region))，"
+                           + "号池里的小红书账号都是在\(CookiePool.xhsName(other))登录的，登录 cookie 只在那个站有效。"
+                           + "用现在的网络在「设置 → 账号」里登录一次小红书（新加一个或重新登录原来的都行）就能用。",
+                           kind: .needsLogin)
         }
         throw lastError
     }

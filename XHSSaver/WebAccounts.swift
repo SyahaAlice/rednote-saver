@@ -132,6 +132,11 @@ final class WebAccounts: ObservableObject {
     private func visit(_ a: WebAccount) async {
         let preset = SitePreset.preset(for: a.site)
         var home = URL(string: "https://www.\(a.site)/")
+        // 小红书账号去它登录时所在的那个站（rednote 账号开 rednote.com），否则 cookie 带不上，续不了
+        if a.site == "xiaohongshu.com" {
+            let homes = CookiePool.xhsHomes(of: a.cookieFile)
+            if homes.count == 1, let h = homes.first { home = URL(string: "https://www.\(h)/") }
+        }
         if preset == nil, let login = URL(string: a.loginURL), let host = login.host {
             home = URL(string: "https://\(host)/")
         }

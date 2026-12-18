@@ -64,6 +64,8 @@
 | B 站（yt-dlp） | 封面图（yt-dlp 的 `thumbnail`，原始尺寸） | 清晰度优先，见下 | 无 | 高清晰度需要登录 |
 | 其它（gallery-dl → yt-dlp） | gallery-dl 支持的网站：它给出的原图 | 清晰度优先，见下 | 无 | 看网站 |
 
+小红书有两个站：国内的 xiaohongshu.com 和海外的 rednote.com（在澳洲打开前者会被带去后者）。账号是同一套，但登录 cookie 只记在登录时所在的那个站下面，到了另一个站带不上。`XHSExtractor` 先用游客打开，记下最后落在哪个站（`NoteParser.parse` 的 `landed`），游客不行再用号池账号时，只用登录 cookie 在这个站的（`CookiePool.xhsHomes`），另一个站的跳过并在「过程」里说明；全被跳过时报 `.needsLogin`，提示用现在的网络登录一次。掉线检查（`verifyOnline`）和续期（`WebAccounts.visit`）也去账号自己那个站，否则会误报掉线。设置页账号列表标出是「小红书国内站」还是「rednote」。游客能打开的地方（如澳洲）游客拿到的原图、原片最全，所以仍是游客优先；国内站登录后可能只给压缩视频。
+
 X 和微博现在先走 gallery-dl：图片和视频一起拿，清晰度和上表相同（X 原图、微博 `largest`、视频最高码率）。
 
 **两个开源提取器的分工**（都在 `app/dlcore.py`）：

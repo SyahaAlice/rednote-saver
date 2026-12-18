@@ -201,7 +201,39 @@ enum CookiePool {
         }
     }
 
-    /// 小红书：带这个账号的 cookie 打开小红书，看网页认不认为已登录（nil = 没法判断）
+    // MARK: - 小红书的两个站
+
+    /// 小红书有两个站：国内的 xiaohongshu.com 和海外的 rednote.com（在澳洲打开 xiaohongshu.com 会被带去 rednote.com）。
+    /// 账号是同一套，但登录 cookie 只记在登录时所在的那个站下面，到了另一个站就带不上。
+    /// 返回 host 属于哪个站（nil = 都不是）
+    static func xhsFlavor(host: String) -> String? {
+        let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if h == "rednote.com" || h.hasSuffix(".rednote.com") { return "rednote.com" }
+        if h == "xiaohongshu.com" || h.hasSuffix(".xiaohongshu.com") { return "xiaohongshu.com" }
+        return nil
+    }
+
+    /// 这个账号文件的小红书登录 cookie 在哪个站（只看名字和域名，不读值）。两个站都登录过就两个都有；
+    /// 空 = 没有小红书登录 cookie。没过期的优先，都过期了也按它所在的站算
+    static func xhsHomes(of file: URL) -> Set<String> {
+        let login = entries(in: file).filter { $0.name == "web_session" }
+        let alive = login.filter { ($0.expires ?? .distantFuture) > Date() }
+        return Set((alive.isEmpty ? login : alive).compactMap { xhsFlavor(host: $0.domain) })
+    }
+
+    static func xhsName(_ flavor: String) -> String { flavor == "rednote.com" ? "rednote" : "小红书国内站" }
+
+    /// 设置页显示用：小红书账号属于哪个站
+    static func xhsLabel(_ homes: Set<String>) -> String? {
+        switch homes.count {
+        case 0: return nil
+        case 1: return xhsName(homes.first!)
+        default: return "小红书国内站 + rednote"
+        }
+    }
+
+    /// 小红书：带这个账号的 cookie 打开它自己那个站（rednote 账号开 rednote.com），看网页认不认为已登录（nil = 没法判断）。
+    /// 不能一律开 xiaohongshu.com：在不会跳到 rednote 的地方，rednote 账号的 cookie 带不上，会被误报成掉线
     static func verifyOnline(_ file: URL) async -> Bool? {
         let config = URLSessionConfiguration.ephemeral
         if let jar = config.httpCookieStorage {
@@ -209,7 +241,9 @@ enum CookiePool {
         }
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
-        var req = URLRequest(url: URL(string: "https://www.xiaohongshu.com/explore")!, timeoutInterval: 20)
+        let homes = xhsHomes(of: file)
+        let host = homes.count == 1 ? homes.first! : "xiaohongshu.com"
+        var req = URLRequest(url: URL(string: "https://www.\(host)/explore")!, timeoutInterval: 20)
         for (k, v) in NoteParser.pageHeaders { req.setValue(v, forHTTPHeaderField: k) }
         guard let result = try? await session.data(for: req),
               let state = try? NoteParser.initialState(String(decoding: result.0, as: UTF8.self)),
@@ -230,13 +264,16 @@ enum CookiePool {
         var file: URL
         var sites: [String]
         var health: Health
+        /// 小红书登录 cookie 在哪个站（见 xhsHomes）
+        var xhsHomes: Set<String> = []
     }
 
     static func summaries() -> [Summary] {
         allFiles().map { file in
             let es = entries(in: file)
             let sites = Set(es.map { site(of: $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))) })
-            return Summary(name: file.lastPathComponent, file: file, sites: sites.sorted(), health: health(of: file))
+            return Summary(name: file.lastPathComponent, file: file, sites: sites.sorted(), health: health(of: file),
+                           xhsHomes: xhsHomes(of: file))
         }
     }
 }

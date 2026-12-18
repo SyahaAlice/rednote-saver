@@ -431,7 +431,14 @@ private struct AccountRow: Identifiable {
     let file: CookiePool.Summary?
 
     var title: String { account?.name ?? file?.name ?? "" }
-    var sites: String { account?.site ?? (file?.sites.joined(separator: "、") ?? "") }
+    var sites: String {
+        // 小红书账号标出是国内站还是 rednote 的：登录 cookie 只在那个站有效
+        if let label = file.flatMap({ CookiePool.xhsLabel($0.xhsHomes) }) {
+            let others = (file?.sites ?? []).filter { $0 != "xiaohongshu.com" }
+            return ([label] + (account == nil ? others : [])).joined(separator: "、")
+        }
+        return account?.site ?? (file?.sites.joined(separator: "、") ?? "")
+    }
     var source: String {
         guard let account else { return "电脑导入的文件" }
         guard let t = account.lastExport else { return "App 内登录" }

@@ -83,8 +83,9 @@ enum NoteParser {
         CookiePool.site(of: url.host ?? "") == "xiaohongshu.com"
     }
 
-    /// cookieFile 为 nil 表示游客
-    static func parse(url: URL, cookieFile: URL?) async throws -> ParsedNote {
+    /// cookieFile 为 nil 表示游客。landed：填上笔记页最后落在哪个网址（跟完跳转后；解析失败也会填），
+    /// 用来判断这里是国内站还是 rednote
+    static func parse(url: URL, cookieFile: URL?, landed: Box<URL>? = nil) async throws -> ParsedNote {
         let ref = try await resolve(url)
         let config = URLSessionConfiguration.ephemeral
         if let cookieFile, let jar = config.httpCookieStorage {
@@ -94,7 +95,8 @@ enum NoteParser {
         defer { session.finishTasksAndInvalidate() }
         var req = URLRequest(url: pageURL(id: ref.id, token: ref.token), timeoutInterval: 20)
         for (k, v) in pageHeaders { req.setValue(v, forHTTPHeaderField: k) }
-        let (data, _) = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req)
+        landed?.value = resp.url
         let html = String(decoding: data, as: UTF8.self)
         var note = try parse(html: html, noteID: ref.id)
         // 原片的大小网页数据里没有：问一下服务器（只要文件头，不下载），写进预览页的「原片」那一项
